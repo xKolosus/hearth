@@ -1001,3 +1001,218 @@ fn an_expired_claude_login_shows_as_a_notice_with_one_sign_in_button() {
     assert_eq!(show("Failed to authenticate: this login reached its time limit. Run `claude auth login` to sign in again."), 1);
     assert_eq!(show("The shader is fixed."), 0);
 }
+
+/// A conversation of `said` (role, text) in a session with this status, open in a window `w` wide.
+fn talk(said: &[(&str, &str)], status: SessionStatus, w: f32) -> (Ui, Ids, RelayUiState) {
+    let mut snap = multi_repo_snapshot();
+    let mut s = make_session("talk", Provider::Anthropic, "hearth", "Claude Opus 4.6", "Talk", "ok", status, 5);
+    let at = Utc::now() - chrono::Duration::minutes(5);
+    let message = |(i, (role, text)): (usize, &(&str, &str))| hearth_core::MessagePreview {
+        role: role.to_string(),
+        text: text.to_string(),
+        timestamp: Some(at + chrono::Duration::seconds(i as i64)),
+        tool_name: (*role == "tool").then(|| text.split(" \u{b7} ").next().unwrap().to_string()),
+    };
+    s.recent_messages = said.iter().enumerate().map(message).collect();
+    snap.all_sessions.insert(0, s);
+    let (mut ui, mut ids, mut state) = build(snap);
+    ui.size = (w, if w < 1200.0 { 640.0 } else { 860.0 });
+    state.open_session_in_focus(&mut ui, &mut ids, "talk".into());
+    ui.layout();
+    state.sync_feed_width_if_resized(&mut ui, &mut ids);
+    ui.layout();
+    (ui, ids, state)
+}
+
+/// Every text that shows under `id`.
+fn shown_texts(ui: &Ui, id: Id) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut left = vec![id];
+    while let Some(id) = left.pop() {
+        if ui.nodes[id].visible {
+            out.extend(Some(ui.nodes[id].text().to_string()).filter(|t| !t.is_empty()));
+            left.extend(ui.nodes[id].children.iter().rev());
+        }
+    }
+    out
+}
+
+/// A fold's line stands in a row of its block.
+fn block_of(ui: &Ui, line: Id) -> Id {
+    ui.nodes[ui.nodes[line].parent.unwrap()].parent.unwrap()
+}
+
+#[test]
+fn a_thought_is_one_line_until_it_is_opened_and_then_all_of_it_shows() {
+    let thought: String = (0..900).map(|i| format!("word{i}{}", if i % 60 == 59 { "\n\n" } else { " " })).collect();
+    let (mut ui, mut ids, mut state) = talk(&[("user", "Go on"), ("thinking", &thought), ("assistant", "Done.")], SessionStatus::Idle, 1420.0);
+    let line = state.fold_lines()[0];
+    assert!(ui.nodes[line].text().starts_with("\u{25b8} Thought \u{b7} word0 word1"), "{}", ui.nodes[line].text());
+    assert!(ui.name(line).unwrap().starts_with("Show the thought: word0"));
+    let block = block_of(&ui, line);
+    assert!((24.0..=26.5).contains(&ui.nodes[block].rect.h), "{:?}", ui.nodes[block].rect);
+    assert!(ui.nodes[block].style.border.is_none() && ui.nodes[block].style.fill.is_none(), "a quiet line, no card");
+
+    // With the keyboard on it.
+    ui.focus(Some(line), true);
+    assert!(state.handle_feed_fold_click(&mut ui, &mut ids, line));
+    ui.layout();
+    let line = state.fold_lines()[0];
+    assert_eq!((ui.nodes[line].text(), ui.name(line)), ("\u{25be} Thought", Some("Fold the thought")));
+    assert!(ui.focused == Some(line) && ui.focus_visible, "the keyboard stays on it");
+    let block = block_of(&ui, line);
+    let texts = ui.selectable_in(block);
+    assert_eq!(texts.iter().map(|&t| ui.selectable_text(t)).collect::<Vec<_>>(), [thought.trim()], "whole, and it can be selected");
+    let target = ids.context_targets.get(&block);
+    assert!(matches!(target, Some(ContextMenuTarget::FeedMessage { text, .. }) if *text == thought), "Copy has all of it");
+
+    assert!(state.handle_feed_fold_click(&mut ui, &mut ids, line));
+    ui.layout();
+    assert!(ui.nodes[block_of(&ui, state.fold_lines()[0])].rect.h <= 26.5);
+    let send = ids.btn_send;
+    assert!(!state.handle_feed_fold_click(&mut ui, &mut ids, send), "other buttons are not its business");
+}
+
+#[test]
+fn an_opened_thought_is_never_cut_at_any_zoom_or_width() {
+    let thought = "A thought that goes on over some lines, with a_rather_long_name_in_it. ".repeat(40);
+    for zoom in [0.8, 1.0, 1.1, 1.25, 1.5] {
+        crate::theme::set_zoom(zoom);
+        hyperpane::text::set_text_scale(zoom);
+        for w in [1020.0, 1420.0] {
+            let (mut ui, mut ids, mut state) = talk(&[("thinking", &thought), ("assistant", "Done.")], SessionStatus::Idle, w);
+            let line = state.fold_lines()[0];
+            state.handle_feed_fold_click(&mut ui, &mut ids, line);
+            let block = block_of(&ui, state.fold_lines()[0]);
+            let text = ui.selectable_in(block)[0];
+            let (Kind::Paragraph(para), Len::Px(wide), Len::Px(high), Len::Px(all)) = (&ui.nodes[text].kind, ui.nodes[text].style.w, ui.nodes[text].style.h, ui.nodes[block].style.h) else {
+                panic!("sizes are given")
+            };
+            let need = crate::theme::para_height(para, wide);
+            assert!(high >= need + 2.0 && all >= 30.0 + high, "{zoom} {w}: {need} in {high} in {all}");
+        }
+    }
+    crate::theme::set_zoom(1.0);
+    hyperpane::text::set_text_scale(1.0);
+}
+
+#[test]
+fn a_thought_past_32_kb_shows_its_beginning_and_says_so() {
+    let thought = "Round and round it goes. ".repeat(4_000);
+    let (mut ui, mut ids, mut state) = talk(&[("thinking", &thought)], SessionStatus::Idle, 1420.0);
+    let line = state.fold_lines()[0];
+    state.handle_feed_fold_click(&mut ui, &mut ids, line);
+    let texts = shown_texts(&ui, block_of(&ui, state.fold_lines()[0]));
+    assert!(texts[1].len() > 32_000 && texts[1].len() <= 32 * 1024, "{}", texts[1].len());
+    assert!(texts[2].starts_with("The first 32 KB of 98 KB."), "{}", texts[2]);
+}
+
+#[test]
+fn a_run_of_tools_is_one_line_that_opens_to_every_call_and_stays_open() {
+    let said = [("user", "Go on"), ("tool", "read_file \u{b7} a.rs"), ("tool", "run_command \u{b7} git status")];
+    let (mut ui, mut ids, mut state) = talk(&said, SessionStatus::Idle, 1420.0);
+    let line = state.fold_lines()[0];
+    assert_eq!(ui.nodes[line].text(), "\u{25b8} 2 tools \u{b7} read_file, run_command");
+    assert_eq!(ui.name(line), Some("Show 2 tools \u{b7} read_file, run_command"));
+    assert_eq!(shown_texts(&ui, block_of(&ui, line)).len(), 1);
+    assert!(ui.nodes[block_of(&ui, line)].rect.h <= 26.5);
+    state.handle_feed_fold_click(&mut ui, &mut ids, line);
+    let open = |ui: &Ui, state: &RelayUiState| shown_texts(ui, block_of(ui, state.fold_lines()[0]));
+    assert_eq!(open(&ui, &state), ["\u{25be} 2 tools \u{b7} read_file, run_command", "read_file \u{b7} a.rs", "run_command \u{b7} git status"]);
+
+    // More calls come: it is still open, with them in it.
+    let talk = state.snapshot.all_sessions.iter_mut().find(|s| s.id == "talk").unwrap();
+    let last = talk.recent_messages.last().unwrap().clone();
+    for text in ["read_file \u{b7} b.rs", "read_file \u{b7} c.rs"] {
+        talk.recent_messages.push(hearth_core::MessagePreview { text: text.into(), tool_name: Some("read_file".into()), ..last.clone() });
+    }
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert_eq!(open(&ui, &state).len(), 5);
+}
+
+#[test]
+fn opening_something_keeps_the_reader_where_they_are() {
+    let long = "A line of the answer that goes on for a while. ".repeat(30);
+    let thought = "I look at it from every side. ".repeat(80);
+    let said = ["assistant", "assistant", "thinking", "assistant", "assistant"].map(|role| (role, if role == "thinking" { thought.as_str() } else { long.as_str() }));
+    let (mut ui, mut ids, mut state) = talk(&said, SessionStatus::Idle, 1020.0);
+    let list = ids.insp_messages_list;
+    for start in [120.0, 1e9] {
+        set_list_scroll(&mut ui, list, start);
+        ui.layout();
+        let y = |ui: &Ui, state: &RelayUiState| ui.nodes[state.fold_lines()[0]].rect.y;
+        let (scroll, before) = (get_list_scroll(&ui, list), y(&ui, &state));
+        // Opened, then folded.
+        for _ in 0..2 {
+            let line = state.fold_lines()[0];
+            ui.focus(Some(line), false);
+            set_list_scroll(&mut ui, list, scroll);
+            state.handle_feed_fold_click(&mut ui, &mut ids, line);
+            ui.layout();
+            assert!((y(&ui, &state) - before).abs() < 1.0, "from {start}: {before} then {}", y(&ui, &state));
+        }
+    }
+}
+
+#[test]
+fn a_thought_shows_its_last_lines_while_the_agent_has_it_and_folds_when_it_answers() {
+    use hearth_core::{RunControl, RunEvent};
+    let thought: String = (0..400).map(|i| format!("word{i} ")).collect();
+    let said = [("user", "Go on"), ("thinking", thought.as_str())];
+    let (mut ui, mut ids, mut state) = talk(&said, SessionStatus::Idle, 1420.0);
+    assert!(ui.nodes[state.fold_lines()[0]].text().starts_with("\u{25b8} Thought"), "nobody works: it is over");
+    let start = |ui: &mut Ui, ids: &mut Ids, state: &mut RelayUiState| {
+        let (tx, rx) = mpsc::channel();
+        let mut run = ActiveRun::new(Provider::Anthropic, "hearth".into(), Some("talk".into()), RunControl::new());
+        (run.prompt, run.sent_at) = ("Go on".into(), Utc::now() - chrono::Duration::minutes(6));
+        state.runs.start(run, rx);
+        state.refresh_inspector(ui, ids);
+        tx
+    };
+    let tx = start(&mut ui, &mut ids, &mut state);
+    let line = state.fold_lines()[0];
+    let texts = shown_texts(&ui, block_of(&ui, line));
+    assert_eq!(texts[0], "\u{25be} Thinking");
+    assert!(texts[1].starts_with('\u{2026}') && texts[1].ends_with("word399") && !texts[1].contains("word9 "), "{texts:?}");
+    let Len::Px(h) = ui.nodes[block_of(&ui, line)].style.h else { panic!("its height is given") };
+    assert!(h < 140.0, "a few lines: {h}");
+
+    // The answer begins: it folds where it stands, and nothing above is built again.
+    let builds = state.feed_builds;
+    tx.send(RunEvent::Delta("The borders are one pixel now.".into())).unwrap();
+    state.runs.drain();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    state.draw_live_answer(&mut ui, &ids);
+    assert_eq!((state.feed_builds, state.fold_lines()[0]), (builds, line));
+    assert!(ui.nodes[line].text().starts_with("\u{25b8} Thought \u{b7} word0"), "{}", ui.nodes[line].text());
+    assert_eq!(shown_texts(&ui, block_of(&ui, line)).len(), 1);
+    // And its line opens it, as any other.
+    assert!(state.handle_feed_fold_click(&mut ui, &mut ids, line));
+    assert_eq!(shown_texts(&ui, block_of(&ui, state.fold_lines()[0])), ["\u{25be} Thought", thought.trim()]);
+
+    // One that was opened while it was thought stays open.
+    let (mut ui, mut ids, mut state) = talk(&said, SessionStatus::Idle, 1420.0);
+    let tx = start(&mut ui, &mut ids, &mut state);
+    let line = state.fold_lines()[0];
+    state.handle_feed_fold_click(&mut ui, &mut ids, line);
+    let whole = |ui: &Ui, state: &RelayUiState| shown_texts(ui, block_of(ui, state.fold_lines()[0]));
+    assert_eq!(whole(&ui, &state), ["\u{25be} Thinking", thought.trim()]);
+    tx.send(RunEvent::Delta("The borders are one pixel now.".into())).unwrap();
+    state.runs.drain();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    state.draw_live_answer(&mut ui, &ids);
+    assert_eq!(whole(&ui, &state), ["\u{25be} Thought", thought.trim()]);
+}
+
+#[test]
+fn the_header_says_changes_without_its_key_and_what_the_agent_does_shows_once() {
+    let (mut ui, mut ids, mut state) = talk(&[("user", "Go on")], SessionStatus::ToolUse("Read".into()), 1420.0);
+    assert_eq!(ui.nodes[ids.btn_show_diff].text(), "Changes");
+    assert_eq!(ui.name(ids.btn_show_diff), Some("Show this session's changes (key D)"));
+    assert!(ui.nodes[ids.live_run_strip].visible && !ui.nodes[ids.insp_status_badge].visible, "above the message box only");
+    let hdr = ids.aux_sections.iter().find(|s| s.kind == AuxSection::Session).unwrap().header;
+    assert!(state.handle_team_click(&mut ui, &mut ids, hdr));
+    assert!(ui.nodes[ids.aux_status_badge].visible, "the Inspector still says it");
+    let (ui, ids, _state) = talk(&[("user", "Go on")], SessionStatus::Waiting, 1420.0);
+    assert!(!ui.nodes[ids.live_run_strip].visible && ui.nodes[ids.insp_status_badge].visible, "nothing else says that it waits");
+}

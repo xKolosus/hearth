@@ -441,6 +441,12 @@ impl HearthApp {
                 };
                 self.state.set_repo_filter(ui, &mut self.ids, next);
             }
+            "repo_set_icon" => self.choose_project_icon(repo),
+            "repo_reset_icon" => self.save_project_icon(ui, repo, None),
+            "repo_keep" => {
+                self.keep_project(ui, repo);
+                self.state.redraw_projects(ui, &mut self.ids);
+            }
             "repo_hide" => self.hide_project(ui, repo),
             "repo_archive_old" => self.archive_old_sessions(ui, repo),
             "repo_expand_all" => expand_all_repos(&mut self.state, ui, &mut self.ids),

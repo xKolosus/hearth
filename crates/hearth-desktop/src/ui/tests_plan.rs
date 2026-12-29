@@ -67,7 +67,7 @@ fn a_session_at_work_in_another_app_shows_its_steps_and_what_it_does() {
 fn between_two_steps_it_says_thinking_and_an_idle_session_says_nothing() {
     let (ui, ids, _) = show(SessionStatus::Answering, None, work(&[], None));
     assert_eq!(ui.nodes[ids.live_run_label].text(), "Thinking");
-    assert_eq!(ui.nodes[ids.insp_status_badge].text(), "Thinking", "the header says the same");
+    assert!(!ui.nodes[ids.insp_status_badge].visible, "the strip says it, the header does not");
     assert!(plan_texts(&ui).is_none() && !ui.nodes[ids.live_run_preview].visible);
     let (ui, ids, _) = show(SessionStatus::Idle, Some(LiveStatus::Idle), work(&[Done, Done], Some("stale")));
     assert!(!ui.nodes[ids.live_run_strip].visible);

@@ -25,6 +25,7 @@ mod composer;
 mod context_menus;
 mod context_menus_actions;
 mod elsewhere;
+mod feed_folds;
 mod filters;
 mod focus_feed;
 mod gallery;
@@ -609,6 +610,8 @@ fn build_with_config_inner(
         sidebar_grouping: SidebarGrouping::ByRepo,
         expanded_repos: HashSet::new(),
         other_paths: Default::default(),
+        project_icons: crate::project_icons::ProjectIcons::new(thumb_sync_mode),
+        openings: Default::default(),
         collapsed_repos: HashSet::new(),
         selected_repo: None,
         selected_session_id: initial_selected,
@@ -649,6 +652,7 @@ fn build_with_config_inner(
         history_req_tx: None,
         history_res_rx: None,
         live_answer: Default::default(),
+        feed_folds: Default::default(),
         live_anim_phase,
         pending_attachments: Vec::new(),
         drafts: HashMap::new(),

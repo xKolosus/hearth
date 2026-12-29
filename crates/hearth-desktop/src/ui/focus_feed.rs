@@ -240,6 +240,8 @@ impl RelayUiState {
         ids.btn_hist_newer = None;
         ids.btn_hist_latest = None;
         ids.btn_hist_toggle_tools = None;
+        let shown = self.other_talk().map(|(pc, id)| format!("{pc}/{id}"));
+        self.feed_folds.begin(shown.or_else(|| self.selected_session_id.clone()));
         ids.message_link_buttons.clear();
         ids.login_buttons.clear();
         ids.message_copy_buttons.clear();
@@ -255,7 +257,9 @@ impl RelayUiState {
 
         self.sync_other_note(ui, ids);
         if self.other_talk().is_some() {
-            self.feed_items = self.render_other_talk(ui, ids, feed_inner_w);
+            let mut folds = std::mem::take(&mut self.feed_folds);
+            self.feed_items = self.render_other_talk(ui, ids, feed_inner_w, &mut folds);
+            self.feed_folds = folds;
             self.restore_feed_selection(ui, ids);
             set_list_scroll(ui, ids.insp_messages_list, if was_near_bottom { 1e9_f32 } else { prev_scroll });
             // Of this PC's sessions none is open, so all of these go.
@@ -573,6 +577,8 @@ impl RelayUiState {
                     items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, note: None, mail_peer: None });
                 }
             }
+            let answers = self.shown_run().is_some_and(|r| r.parts.iter().skip(live_from).any(|part| !part.trim().is_empty()));
+            self.feed_folds.thinks = at_end && !answers && self.is_working(&sel);
             self.feed_items = render_feed_items(
                 ui,
                 ids,
@@ -586,6 +592,7 @@ impl RelayUiState {
                 &mut needed_thumbs,
                 &away,
                 &cards,
+                &mut self.feed_folds,
             );
             self.feed_unwrapped = if away.len() == self.feed_items.len() { away.iter().map(Option::is_some).collect() } else { Vec::new() };
             self.restore_feed_selection(ui, ids);
@@ -736,7 +743,7 @@ impl RelayUiState {
                 add_landing(&mut items, &prompt, sent_at, if self.shown_run().is_none() { &answer } else { &[] }, false);
                 let thumbs = Rc::clone(&self.thumbs_shared);
                 let mut needed = Vec::new();
-                self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[], &TurnCards::default());
+                self.feed_items = render_feed_items(ui, ids, &p, &f, prov, provider_display_short(prov), &items, feed_inner_w, &thumbs, &mut needed, &[], &TurnCards::default(), &mut self.feed_folds);
                 self.place_live_answer(ui, ids, 0, feed_inner_w);
                 for path in needed {
                     self.request_thumbnail(&path);

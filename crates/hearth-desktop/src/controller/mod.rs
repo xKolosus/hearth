@@ -137,6 +137,8 @@ pub(crate) struct HearthApp {
     pub(crate) older_rx: Option<Receiver<Vec<hearth_core::SessionRecord>>>,
     /// The folder dialog that is open, and whether the message waits for it to be sent.
     pub(crate) folder_rx: Option<(Receiver<Option<std::path::PathBuf>>, bool)>,
+    /// The picture dialog that is open: the file chosen, whether Hearth can draw it, and for which project.
+    pub(crate) icon_rx: Option<(Receiver<Option<(bool, PathBuf)>>, String)>,
     pub(crate) folder_box: crate::folder_box::FolderBox,
     /// Pasted pictures still being saved.
     pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
@@ -316,6 +318,7 @@ impl HearthApp {
             picker_rx: None,
             older_rx: None,
             folder_rx: None,
+            icon_rx: None,
             folder_box: Default::default(),
             paste_rx: Vec::new(),
             run_picker,
@@ -491,7 +494,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.files_tab.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
+        let need = self.icon_rx.is_some() || self.state.sidebar_waits() || self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.files_tab.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
             // Hidden or minimised, it goes on with the first slow tick after the window is back.
             || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
@@ -1117,6 +1120,7 @@ impl HearthApp {
 
         self.drain_runs(ui);
         self.drain_picker(ui);
+        self.drain_project_icons(ui);
         self.drain_pasted(ui);
         self.state.drain_thumbnails(ui, &self.ids);
         self.state.drain_history(ui, &mut self.ids);

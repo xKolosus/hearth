@@ -164,6 +164,19 @@ pub fn is_in_front(window: isize) -> bool {
 /// Windows' own folder dialog, over `owner`. Waits for the person: never on the UI thread. `None` when they cancel.
 #[cfg(windows)]
 pub fn pick_folder(owner: isize) -> Option<PathBuf> {
+    open_dialog(owner, "Choose the folder to work in", None)
+}
+
+/// Windows' own file dialog for one picture, over `owner`. Waits for the person: never on the UI thread. It offers the
+/// types Hearth can draw (`project_icons::can_show`). `None` when they cancel.
+#[cfg(windows)]
+pub fn pick_image(owner: isize) -> Option<PathBuf> {
+    open_dialog(owner, "Choose a picture for the project", Some(("Pictures (*.png;*.jpg;*.jpeg;*.ico)", "*.png;*.jpg;*.jpeg;*.ico")))
+}
+
+/// One file of the kind `files` names (what the list of kinds says, and its patterns); without it, one folder.
+#[cfg(windows)]
+fn open_dialog(owner: isize, title: &str, files: Option<(&str, &str)>) -> Option<PathBuf> {
     use core::ffi::c_void;
     use std::os::windows::ffi::OsStringExt;
 
@@ -176,17 +189,28 @@ pub fn pick_folder(owner: isize) -> Option<PathBuf> {
     const IFILE_OPEN_DIALOG: Guid = Guid(0xD57C7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]);
     const IN_PROCESS: u32 = 1;
     const ONE_THREAD: u32 = 2;
+    const KEEP_CURRENT_FOLDER: u32 = 0x8;
     const PICK_FOLDERS: u32 = 0x20;
-    const REAL_FOLDERS_ONLY: u32 = 0x40;
+    const ON_DISK_ONLY: u32 = 0x40;
+    const MUST_EXIST: u32 = 0x800 | 0x1000;
     const FILE_PATH: u32 = 0x8005_8000;
     // Places in the interfaces' tables of functions (shobjidl_core.h).
     const RELEASE: usize = 2;
     const SHOW: usize = 3;
+    const SET_FILE_TYPES: usize = 4;
     const SET_OPTIONS: usize = 9;
     const GET_OPTIONS: usize = 10;
     const SET_TITLE: usize = 17;
     const GET_RESULT: usize = 20;
     const ITEM_NAME: usize = 5;
+
+    /// A kind of file: what the dialog calls it, and its patterns.
+    #[repr(C)]
+    struct FileKind(*const u16, *const u16);
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
 
     #[link(name = "ole32")]
     extern "system" {
@@ -205,17 +229,24 @@ pub fn pick_folder(owner: isize) -> Option<PathBuf> {
         f(com);
     }
 
-    unsafe fn ask(dialog: Com, owner: isize) -> Option<PathBuf> {
+    unsafe fn ask(dialog: Com, owner: isize, title: &str, files: Option<(&str, &str)>) -> Option<PathBuf> {
         let get_options: unsafe extern "system" fn(Com, *mut u32) -> i32 = std::mem::transmute(entry(dialog, GET_OPTIONS));
         let set_options: unsafe extern "system" fn(Com, u32) -> i32 = std::mem::transmute(entry(dialog, SET_OPTIONS));
         let set_title: unsafe extern "system" fn(Com, *const u16) -> i32 = std::mem::transmute(entry(dialog, SET_TITLE));
         let show: unsafe extern "system" fn(Com, isize) -> i32 = std::mem::transmute(entry(dialog, SHOW));
         let get_result: unsafe extern "system" fn(Com, *mut Com) -> i32 = std::mem::transmute(entry(dialog, GET_RESULT));
         let mut options = 0;
-        if get_options(dialog, &mut options) < 0 || set_options(dialog, options | PICK_FOLDERS | REAL_FOLDERS_ONLY) < 0 {
+        let wanted = if files.is_some() { MUST_EXIST | KEEP_CURRENT_FOLDER } else { PICK_FOLDERS } | ON_DISK_ONLY;
+        if get_options(dialog, &mut options) < 0 || set_options(dialog, options | wanted) < 0 {
             return None;
         }
-        let title: Vec<u16> = "Choose the folder to work in\0".encode_utf16().collect();
+        if let Some((name, patterns)) = files {
+            let set_kinds: unsafe extern "system" fn(Com, u32, *const FileKind) -> i32 = std::mem::transmute(entry(dialog, SET_FILE_TYPES));
+            let (name, patterns) = (wide(name), wide(patterns));
+            // The dialog copies both. Refused, it lists every file, and the choice is looked at afterwards anyway.
+            set_kinds(dialog, 1, &FileKind(name.as_ptr(), patterns.as_ptr()));
+        }
+        let title = wide(title);
         set_title(dialog, title.as_ptr());
         let mut item: Com = std::ptr::null_mut();
         if show(dialog, owner) < 0 || get_result(dialog, &mut item) < 0 || item.is_null() {
@@ -242,7 +273,7 @@ pub fn pick_folder(owner: isize) -> Option<PathBuf> {
         let made = CoCreateInstance(&FILE_OPEN_DIALOG, std::ptr::null_mut(), IN_PROCESS, &IFILE_OPEN_DIALOG, &mut dialog) >= 0;
         let mut path = None;
         if made && !dialog.is_null() {
-            path = ask(dialog, owner);
+            path = ask(dialog, owner, title, files);
             release(dialog);
         }
         if begun {
@@ -259,5 +290,10 @@ pub fn front_window() -> isize {
 
 #[cfg(not(windows))]
 pub fn pick_folder(_owner: isize) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_image(_owner: isize) -> Option<PathBuf> {
     None
 }

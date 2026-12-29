@@ -1,6 +1,7 @@
 use crate::model::{hide_console_window, Provider};
 use crate::paths::HearthPaths;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -91,6 +92,10 @@ pub struct HearthConfig {
     pub hidden_projects: Vec<String>,
     /// Folders the person chose to work in: listed as projects even with no Git in them.
     pub kept_projects: Vec<String>,
+    /// The picture the person chose for a project, by its name in lowercase: where the image file is. A project without
+    /// one shows the icon found in its folder.
+    #[serde(default)]
+    pub project_icons: BTreeMap<String, String>,
     pub poll_interval_secs: u64,
     pub terminal: TerminalPreference,
     /// Blank: found by itself (see [`HearthConfig::wezterm`]).
@@ -243,6 +248,7 @@ impl Default for HearthConfig {
             code_roots: Vec::new(),
             hidden_projects: Vec::new(),
             kept_projects: Vec::new(),
+            project_icons: BTreeMap::new(),
             poll_interval_secs: 3,
             terminal: TerminalPreference::Auto,
             wezterm_path: String::new(),
@@ -324,6 +330,20 @@ impl HearthConfig {
         fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {e}", dest.display()))?;
         crate::platforms::learn(&self.platforms);
         Ok(dest)
+    }
+
+    /// The image chosen for `project`, if one is.
+    pub fn project_icon(&self, project: &str) -> Option<&Path> {
+        self.project_icons.get(&project.to_lowercase()).map(|image| Path::new(image.as_str()))
+    }
+
+    /// Chooses `image` for `project`; `None` goes back to the one in its folder.
+    pub fn set_project_icon(&mut self, project: &str, image: Option<&Path>) {
+        let key = project.to_lowercase();
+        match image {
+            Some(image) => self.project_icons.insert(key, image.to_string_lossy().into_owned()),
+            None => self.project_icons.remove(&key),
+        };
     }
 
     /// How many programs may wait for the next message at once.
@@ -847,6 +867,18 @@ mod tests {
         let some: HearthConfig = serde_json::from_str(r#"{"notices": {"sound": false}, "new_session_with": "anthropic"}"#).unwrap();
         assert!(!some.notices.sound && some.notices.finished);
         assert_eq!(some.new_session_with, Some(Provider::Anthropic));
+        assert!(old.project_icons.is_empty() && old.project_icon("hearth").is_none());
+    }
+
+    #[test]
+    fn a_projects_picture_is_kept_by_its_name_in_any_case() {
+        let mut cfg = HearthConfig::default();
+        cfg.set_project_icon("Orchard", Some(Path::new("C:/pictures/tree.png")));
+        assert_eq!(cfg.project_icons.keys().collect::<Vec<_>>(), ["orchard"]);
+        let back: HearthConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(back.project_icon("ORCHARD"), Some(Path::new("C:/pictures/tree.png")));
+        cfg.set_project_icon("orchard", None);
+        assert!(cfg.project_icons.is_empty());
     }
 
     #[test]

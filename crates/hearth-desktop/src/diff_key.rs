@@ -4,7 +4,6 @@
 //! key: the first goes through the keymap with every other typed key (command_dispatch.rs), the second is bound
 //! here as a shortcut, as the stop key is.
 
-use crate::stop_key::key_hint;
 use hearth_core::keymap::{key_for, Command, Scope};
 use hyperpane::widgets::{Shortcut, ShortcutTarget, Ui};
 
@@ -25,14 +24,6 @@ pub fn bind(ui: &mut Ui) -> bool {
     }
 }
 
-/// The header button's text; it names the key only when the key works.
-pub fn button_label() -> String {
-    match diff_key() {
-        Some(key) => format!("Changes \u{b7} {}", key_hint(key)),
-        None => "Changes".to_string(),
-    }
-}
-
 /// A key without Ctrl or Alt (Shift alone changes what is typed, so it counts as plain too).
 fn is_plain(key: &str) -> bool {
     Shortcut::parse(key).is_some_and(|sc| !sc.mods.ctrl && !sc.mods.alt)
@@ -47,7 +38,6 @@ mod tests {
     fn the_diff_key_is_the_keymaps() {
         assert_eq!(diff_key(), key_for(Command::ShowDiff, Scope::Desktop));
         assert_eq!(diff_key(), Some("d"));
-        assert_eq!(button_label(), "Changes \u{b7} D");
     }
 
     #[test]

@@ -129,13 +129,15 @@ impl RelayUiState {
     pub(super) fn refresh_state_word(&self, ui: &mut Ui, ids: &Ids) {
         let Some(sel) = self.selected_session() else { return };
         let word = self.state_word();
+        // The strip above the message box says it while it works: once is enough.
+        let works = word.is_some();
         // Another app's session may be at work while its transcript is quiet.
-        let shown = if word.is_some() && !sel.status.is_active() { &SessionStatus::Answering } else { &sel.status };
+        let shown = if works && !sel.status.is_active() { &SessionStatus::Answering } else { &sel.status };
         let (ink, fill) = calm_status_colors(shown, &self.palette);
         let word = truncate_clean(&word.unwrap_or_else(|| sel.status.human_label()), STATE_CHARS);
         let brief = if word.chars().count() > PANEL_CHARS { "Working" } else { &word };
         for (badge, word) in [(ids.insp_status_badge, word.as_str()), (ids.aux_status_badge, brief)] {
-            ui.set_visible(badge, !word.is_empty());
+            ui.set_visible(badge, !word.is_empty() && !(works && badge == ids.insp_status_badge));
             ui.set_text(badge, word);
             ui.set_color(badge, ink);
             ui.set_fill(badge, Some(fill));

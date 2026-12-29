@@ -31,6 +31,7 @@ mod pr_schedule;
 mod pr_watch;
 mod phone_code;
 mod project_picker;
+mod project_icons;
 mod run_choices;
 mod run_menus;
 mod run_picker;
@@ -352,6 +353,7 @@ impl HearthApp {
         if id == TIMER_THUMBS {
             self.fast_tick_counter = self.fast_tick_counter.wrapping_add(1);
             self.drain_picker(ui);
+            self.drain_project_icons(ui);
             self.look_further(ui);
             self.drain_pasted(ui);
             self.state.drain_thumbnails(ui, &self.ids);
@@ -753,6 +755,7 @@ impl HearthApp {
                     self.state.toggle_sidebar_drawer(ui, &mut self.ids);
                 } else if id == self.ids.btn_toggle_aux {
                     self.state.toggle_aux_pane(ui, &self.ids);
+                } else if self.state.handle_feed_fold_click(ui, &mut self.ids, id) {
                 } else if self.ids.btn_toggle_plan == Some(id) {
                     self.state.toggle_plan(ui, &mut self.ids);
                 } else if self.ids.btn_toggle_subagents == Some(id) {

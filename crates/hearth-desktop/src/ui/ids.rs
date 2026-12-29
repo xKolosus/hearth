@@ -495,6 +495,10 @@ pub struct RelayUiState {
     /// Projects the lists leave out, in lowercase (`HearthConfig::hidden_projects`).
     pub hidden_projects: std::collections::HashSet<String>,
     pub(super) other_paths: std::cell::RefCell<std::collections::HashMap<std::path::PathBuf, bool>>,
+    /// The small picture of each project.
+    pub(super) project_icons: crate::project_icons::ProjectIcons,
+    /// Which conversations an agent began.
+    pub(super) openings: super::sections::Openings,
     pub collapsed_repos: HashSet<String>,
     pub selected_repo: Option<String>,
     pub selected_session_id: Option<String>,
@@ -545,6 +549,8 @@ pub struct RelayUiState {
     pub(super) history_req_tx: Option<Sender<HistoryRequest>>,
     pub(super) history_res_rx: Option<Receiver<HistoryResponse>>,
     pub(crate) live_answer: super::live_answer::LiveAnswer,
+    /// What is open and what is folded in the conversation.
+    pub(super) feed_folds: super::feed_folds::FeedFolds,
     pub live_anim_phase: Rc<Cell<f32>>,
     pub pending_attachments: Vec<PathBuf>,
     /// What was written and not sent, by session (`None`: the new-session page), while another one is open.

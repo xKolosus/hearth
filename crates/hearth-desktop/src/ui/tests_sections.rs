@@ -178,3 +178,159 @@ fn a_working_session_counts_from_when_its_turn_began_and_its_seconds_move_with_t
     let then = said(&mut ui, &ids);
     assert!(!then.contains("50m") && (then.contains("0s") || then.contains("1s")), "{then}");
 }
+
+/// What a person or an agent wrote to `s` last.
+fn asked(mut s: SessionRecord, turns: usize, text: &str) -> SessionRecord {
+    s.turn_count = turns;
+    let mut first = s.recent_messages[0].clone();
+    (first.role, first.text) = ("user".into(), text.into());
+    s.recent_messages.insert(0, first);
+    s
+}
+
+const ORDER: &str = "[T3 Code: the agent in T3 thread \"1-2\" sent this message, not the user.]\n\nReview the change.";
+
+fn agent_of(id: &str, by: &str, mins: i64) -> SessionRecord {
+    let mut s = quiet(id, mins);
+    (s.is_subagent, s.parent_session_id) = (true, Some(by.into()));
+    s
+}
+
+fn runs_line(ui: &Ui, ids: &Ids) -> Option<String> {
+    let key = super::sidebar::one_off_key("tide");
+    ids.repo_chevron_buttons.iter().find(|(_, k)| *k == key).map(|(id, _)| ui.nodes[*id].text().trim_start_matches(['\u{25b8}', '\u{25be}', ' ']).to_string())
+}
+
+#[test]
+fn a_folded_run_takes_its_agents_with_it() {
+    let mut run = quiet("run", 3 * 60);
+    run.turn_count = 1;
+    let (mut ui, mut ids, mut state) = with(vec![quiet("mine", 5), run, agent_of("helper", "run", 3 * 60), agent_of("helpers-own", "helper", 3 * 60)]);
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(rows(&ids), ["mine"], "no agent stands by itself");
+    assert_eq!(runs_line(&ui, &ids).as_deref(), Some("1 one-off run"));
+    state.toggle_repo_collapsed(&mut ui, &mut ids, &super::sidebar::one_off_key("tide"));
+    assert_eq!(rows(&ids), ["mine", "run"], "behind its number of agents, as everywhere");
+    // The agent that is read keeps its run in sight, and stands under it.
+    state.toggle_repo_collapsed(&mut ui, &mut ids, &super::sidebar::one_off_key("tide"));
+    state.open_session_in_focus(&mut ui, &mut ids, "helper".into());
+    assert_eq!(rows(&ids), ["mine", "run", "helper"]);
+    assert_eq!(runs_line(&ui, &ids), None);
+}
+
+#[test]
+fn a_run_an_agent_ordered_folds_soon_and_a_persons_own_does_not() {
+    let (mut ui, mut ids, mut state) = with(vec![
+        asked(quiet("just-ended", 5), 2, ORDER),
+        asked(quiet("mine", 20), 2, "Review the change."),
+        asked(quiet("ordered", 20), 2, ORDER),
+        asked(quiet("i-went-on", 20), 2, ORDER),
+        asked(quiet("long", 20), 6, ORDER),
+    ]);
+    let went_on = state.snapshot.all_sessions.iter_mut().find(|s| s.id == "i-went-on").unwrap();
+    *went_on = asked(went_on.clone(), 2, "And the tests?");
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(rows(&ids), ["just-ended", "mine", "i-went-on", "long"]);
+    assert_eq!(runs_line(&ui, &ids).as_deref(), Some("1 delegated run"));
+
+    let old = state.snapshot.all_sessions.iter_mut().find(|s| s.id == "mine").unwrap();
+    (old.turn_count, old.updated_at) = (1, Some(Utc::now() - chrono::Duration::hours(3)));
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(runs_line(&ui, &ids).as_deref(), Some("2 one-off & delegated runs"));
+}
+
+#[test]
+fn a_run_an_agent_ordered_comes_to_the_person_only_with_a_question() {
+    let ids_of = ["answer", "failed", "asks"];
+    let (mut ui, mut ids, mut state) = with(ids_of.iter().map(|id| asked(quiet(id, 1), 1, ORDER)).chain([asked(quiet("mine", 1), 1, "Hello")]).collect());
+    state.finished_unseen.extend([("answer".to_string(), true), ("mine".to_string(), false)]);
+    state.failed_unseen.insert("failed".into());
+    set(&mut state, "asks", SessionStatus::Waiting);
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(ids_of.map(|id| at(&state, id)), [None, None, Some(Section::NeedsYou)]);
+    assert_eq!(at(&state, "mine"), Some(Section::NeedsYou), "one of the person's own does");
+}
+
+#[test]
+fn how_a_long_run_began_is_read_from_its_transcript() {
+    let dir = std::env::temp_dir().join(format!("hearth_openings_{}", std::process::id()));
+    let (claude, agy) = (dir.join("claude"), dir.join("agy"));
+    for d in [&claude, &agy] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let write = |path: &Path, lines: &[serde_json::Value]| std::fs::write(path, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    let says = |text: &str| serde_json::json!({ "type": "user", "message": { "role": "user", "content": text } });
+    let note = serde_json::json!({ "type": "user", "isMeta": true, "message": { "content": "a note" } });
+    write(&claude.join("ordered.jsonl"), &[serde_json::json!({ "type": "mode" }), note.clone(), says(ORDER), says("a result")]);
+    write(&claude.join("mine.jsonl"), &[note, serde_json::json!({ "type": "user", "message": { "content": [{ "type": "text", "text": "Hello" }] } }), says(ORDER)]);
+    let input = |text: String| serde_json::json!({ "type": "USER_INPUT", "content": text });
+    write(&agy.join("transcript.jsonl"), &[input("<USER_REQUEST>\n<t3_code_instructions>Ordi".into())]);
+    write(&agy.join("transcript_full.jsonl"), &[input(format!("<USER_REQUEST>\n<t3_code_instructions>Ordinary</t3_code_instructions>\n\n{ORDER}"))]);
+
+    let files = [("ordered", claude.join("ordered.jsonl")), ("mine", claude.join("mine.jsonl")), ("agy", agy.join("transcript.jsonl")), ("gone", dir.join("gone.jsonl"))];
+    let sessions = files.iter().map(|(id, file)| SessionRecord { source_path: Some(file.clone()), ..quiet(id, 20) }).collect();
+    let (mut ui, mut ids, mut state) = with(sessions);
+    // As in the window: read by another thread, taken in later.
+    state.thumb_sync_mode = false;
+    state.openings = Default::default();
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    assert_eq!(rows(&ids).len(), 4, "none folds before it is known");
+    let begun = std::time::Instant::now();
+    while state.sidebar_waits() && begun.elapsed().as_secs() < 20 {
+        state.drain_sidebar(&mut ui, &mut ids);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(rows(&ids), ["mine", "gone"]);
+    assert_eq!(runs_line(&ui, &ids).as_deref(), Some("2 delegated runs"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_line_is_one_line_high_unless_it_has_more_to_say() {
+    let mut branch = quiet("branch", 6);
+    branch.branch = Some("feature/tides".into());
+    let mut copy = quiet("copy", 7);
+    copy.branch = Some("hearth/tides".into());
+    let mut plain = quiet("plain", 5);
+    plain.title = "A title far too long for the narrowest list that Hearth can show beside a conversation".into();
+    let (mut ui, mut ids, mut state) = with(vec![quiet("works", 4), plain, branch, copy, quiet("lead", 8), agent_of("helper", "lead", 9)]);
+    set(&mut state, "works", SessionStatus::Answering);
+    for size in [(1420.0, 860.0), (1020.0, 640.0)] {
+        ui.size = size;
+        state.threads_sig = 0;
+        state.refresh_sidebar_threads(&mut ui, &mut ids);
+        ui.layout();
+        let card = |id: &str| ids.thread_rows.iter().find(|r| r.2 == id).unwrap().0;
+        let high = |id: &str| ui.nodes[card(id)].rect.h.round();
+        assert_eq!(["plain", "branch", "copy", "lead", "works"].map(high), [30.0, 44.0, 44.0, 44.0, 44.0]);
+        let says = |id: &str| super::tests_jobs::texts(&ui, card(id));
+        assert!(says("plain").ends_with("| 5m") && !says("plain").contains("main"), "{}", says("plain"));
+        assert!(says("branch").contains("feature/tides · 6m") && says("copy").contains("\u{2387} worktree · tides · 7m"), "{} {}", says("branch"), says("copy"));
+        assert!(says("works").contains("| tide"), "its project: {}", says("works"));
+        // Nothing sticks out of its line, on either side.
+        for (card, _, id) in &ids.thread_rows {
+            let (line, mut inside) = (ui.nodes[*card].rect, ui.nodes[*card].children.clone());
+            while let Some(n) = inside.pop() {
+                let r = ui.nodes[n].rect;
+                assert!(r.y >= line.y - 0.5 && r.bottom() <= line.bottom() + 0.5 && r.right() <= line.right() + 0.5, "{id}: {r:?} in {line:?}");
+                inside.extend(ui.nodes[n].children.iter().copied());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_projects_picture_stands_by_its_name_and_on_lines_away_from_it() {
+    let (mut ui, mut ids, mut state) = with(vec![quiet("works", 4), quiet("plain", 5)]);
+    set(&mut state, "works", SessionStatus::Answering);
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    ui.layout();
+    fn pictures(ui: &Ui, at: Id, side: f32) -> usize {
+        let own = matches!(ui.nodes[at].kind, Kind::Paint(_)) && ui.nodes[at].rect.w.round() == side;
+        usize::from(own) + ui.nodes[at].children.iter().map(|&c| pictures(ui, c, side)).sum::<usize>()
+    }
+    let header = ids.repo_buttons.iter().find(|(_, r)| r.as_deref() == Some("tide")).unwrap().0;
+    let card = |id: &str| ids.thread_rows.iter().find(|r| r.2 == id).unwrap().0;
+    assert_eq!([pictures(&ui, header, 16.0), pictures(&ui, card("works"), 14.0), pictures(&ui, card("plain"), 14.0)], [1, 1, 0]);
+    super::tests_jobs::picture(&mut ui, "sidebar_project_pictures");
+}

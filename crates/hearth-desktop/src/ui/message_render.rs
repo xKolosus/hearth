@@ -3,10 +3,11 @@
 //! - User prompts sit in soft elevated rounded bubbles (`p.bubble_user`, `RADII.card`).
 //! - Assistant replies sit directly on the calm charcoal canvas (`13.5px`, `1.50×` leading)
 //!   with no harsh vertical accent bars.
-//! - Consecutive tool calls collapse into a single quiet rounded summary pill.
+//! - A thought and a run of tool calls are one quiet line each, which opens on a click (`feed_folds`).
 
 #[allow(unused_imports)]
 use super::*;
+use super::feed_folds::{line_text, thought_name, FeedFolds, FOLD_H};
 use super::turn_card::{render_turn, TurnCards};
 use hearth_core::openai_compat::ROLE_ERROR;
 
@@ -36,29 +37,21 @@ pub(super) struct FeedItem<'a> {
     pub mail_peer: Option<MailPeer<'a>>,
 }
 
-/// Formats a compact human summary for a contiguous run of tool-call messages
-/// (e.g. `"3 tools · read_file, run_command (×2)"`).
+/// What a run of tool calls says on its one line: how many, and which
+/// (e.g. `"3 tools · read_file, run_command ×2"`, `"1 tool · read_file main.rs"`).
 pub(super) fn summarize_tool_group(items: &[FeedItem<'_>]) -> String {
-    if items.len() == 1 {
-        let item = &items[0];
-        let name = item.tool_name.filter(|t| !t.is_empty()).unwrap_or("tool");
+    let count = crate::project_picker::plural(items.len(), "tool");
+    if let [item] = items {
+        let name = tool_label(item);
         let detail = clean_tool_detail(item.text, item.tool_name);
-        return if detail.is_empty() {
-            name.to_string()
-        } else {
-            format!("{name} · {}", truncate_clean(detail, 92))
-        };
+        return format!("{count} \u{b7} {}", truncate_clean(&format!("{name} {detail}"), 110));
     }
-    let mut order: Vec<String> = Vec::new();
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     for item in items {
-        let name = item
-            .tool_name
-            .filter(|t| !t.is_empty())
-            .unwrap_or("tool")
-            .to_string();
-        if !counts.contains_key(&name) {
-            order.push(name.clone());
+        let name = tool_label(item);
+        if !counts.contains_key(name) {
+            order.push(name);
         }
         *counts.entry(name).or_insert(0) += 1;
     }
@@ -70,38 +63,27 @@ pub(super) fn summarize_tool_group(items: &[FeedItem<'_>]) -> String {
             if n > 1 {
                 format!("{name} ×{n}")
             } else {
-                name.clone()
+                name.to_string()
             }
         })
         .collect();
     if order.len() > 6 {
         parts.push(format!("+{} more", order.len() - 6));
     }
-    format!("{} tools · {}", items.len(), parts.join(", "))
+    format!("{count} \u{b7} {}", parts.join(", "))
 }
 
-/// Extracts up to `limit` most recent tool entries that carry a concrete target/detail,
-/// returned in chronological order. Single-item groups return empty because the header
-/// already displays the target.
-pub(super) fn tool_group_recent_details(group: &[FeedItem<'_>], limit: usize) -> Vec<String> {
-    if group.len() <= 1 || limit == 0 {
-        return Vec::new();
-    }
-    let mut details: Vec<String> = group
-        .iter()
-        .rev()
-        .filter_map(|item| {
-            let detail = clean_tool_detail(item.text, item.tool_name);
-            if detail.is_empty() {
-                return None;
-            }
-            let name = item.tool_name.filter(|t| !t.is_empty()).unwrap_or("tool");
-            Some(format!("{name} · {}", truncate_clean(detail, 76)))
-        })
-        .take(limit)
-        .collect();
-    details.reverse();
-    details
+fn tool_label<'a>(item: &FeedItem<'a>) -> &'a str {
+    item.tool_name.filter(|t| !t.is_empty()).unwrap_or("tool")
+}
+
+/// The last `limit` calls of a run, a line each, in the order they were made.
+pub(super) fn tool_group_lines(group: &[FeedItem<'_>], limit: usize) -> Vec<String> {
+    let line = |item: &FeedItem<'_>| {
+        let detail = clean_tool_detail(item.text, item.tool_name);
+        if detail.is_empty() { tool_label(item).to_string() } else { format!("{} \u{b7} {}", tool_label(item), truncate_clean(detail, 240)) }
+    };
+    group[group.len().saturating_sub(limit)..].iter().map(line).collect()
 }
 
 fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
@@ -130,7 +112,7 @@ fn clean_tool_detail<'a>(text: &'a str, tool_name: Option<&str>) -> &'a str {
 }
 
 /// Renders an ordered list of feed items, collapsing consecutive `role == "tool"` runs
-/// into single quiet rounded activity pills. Returns the node of each. An item with a height in `away` (out of view
+/// into one line that opens. Returns the node of each. An item with a height in `away` (out of view
 /// while a panel is dragged) gets an empty node that tall in its place.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_feed_items(
@@ -146,6 +128,7 @@ pub(super) fn render_feed_items(
     needed_thumbs: &mut Vec<PathBuf>,
     away: &[Option<f32>],
     cards: &TurnCards<'_>,
+    folds: &mut FeedFolds,
 ) -> Vec<Id> {
     ids.turn_buttons.clear();
     let list = ids.insp_messages_list;
@@ -166,7 +149,7 @@ pub(super) fn render_feed_items(
                 while i < items.len() && items[i].role == "tool" {
                     i += 1;
                 }
-                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, &items[start..i]);
+                let card = render_tool_group_pill(ui, ids.insp_messages_list, p, f, &items[start..i], folds);
                 let last_tool = &items[i - 1];
                 let joined_text = items[start..i]
                     .iter()
@@ -207,6 +190,11 @@ pub(super) fn render_feed_items(
                 render_error(ui, ids, p, f, prov, items[i].text, began, feed_inner_w);
                 i += 1;
             }
+            "thinking" => {
+                let now = folds.thinks && i + 1 == items.len();
+                render_thought(ui, ids, p, f, i, &items[i], feed_inner_w, folds, now);
+                i += 1;
+            }
             _ => {
                 render_single_message(
                     ui,
@@ -240,38 +228,181 @@ pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme
     ui.nodes[card].style.h = Len::Px(42.0 + h + 4.0 * n as f32);
 }
 
+/// The colour of thinking, also in the charts.
+const THOUGHT_INK: Color = Color::hex(0x9B8AFB);
+/// More of a thought than anyone reads; without an end, one of megabytes would hold the window up.
+const THOUGHT_MOST: usize = 32 * 1024;
+/// From this width on a folded thought says how it begins, in a narrower one how long it is.
+const THOUGHT_WORDS_FROM: f32 = 420.0;
+/// How many lines of a thought show while it is thought.
+const LIVE_LINES: usize = 4;
+/// The calls an opened run of tools lists; the ones before them are a line.
+const TOOL_LINES: usize = 40;
+const TOOL_LINE_H: f32 = 18.0;
+/// Between a fold's line and what it opened.
+const FOLD_GAP: f32 = 4.0;
+
+/// The line that opens and folds a block: a dot, and a button as wide as the feed. Returns the button.
+fn fold_line(ui: &mut Ui, card: Id, p: &Palette, f: &crate::theme::Fonts, dot: Color, text: &str, name: &str) -> Id {
+    let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(FOLD_H)).pad(6.0, 0.0, 0.0, 0.0).gap(4.0).cross(Align::Center));
+    ui.column(row, Style::new().size(5.0, 5.0).radius(2.5).fill(dot));
+    let mut button = ghost_btn(text, f.sans_med, TEXT_SECONDARY, p.muted, p);
+    button.label = button.label.align(Align::Start).ellipsis(Ellipsis::End);
+    let id = ui.button(row, button, Style::new().w(Len::Fill(1.0)).h(Len::Px(FOLD_H)).pad(6.0, 0.0, 8.0, 0.0).radius(RADII.control));
+    ui.set_name(id, name);
+    id
+}
+
+/// A run of tool calls: one line, and the calls under it once it is opened.
 pub(super) fn render_tool_group_pill(
     ui: &mut Ui,
     parent: Id,
     p: &Palette,
     f: &crate::theme::Fonts,
     group: &[FeedItem<'_>],
+    folds: &mut FeedFolds,
 ) -> Id {
     let summary = summarize_tool_group(group);
-    let details = tool_group_recent_details(group, 4);
-    let earlier = if group.len() > 4 && !details.is_empty() { group.len().saturating_sub(details.len()) } else { 0 };
-    let (pad_y, card_h) = if details.is_empty() {
-        (0.0, 28.0)
-    } else {
-        let child_n = 1 + details.len() + usize::from(earlier > 0);
-        let h = 14.0 + 16.0 + details.len() as f32 * 16.0 + if earlier > 0 { 16.0 } else { 0.0 } + 3.0 * child_n.saturating_sub(1) as f32;
-        (7.0, h)
-    };
-    let card = ui.column(
-        parent,
-        Style::new().w(Len::Fill(1.0)).h(Len::Px(card_h)).pad(11.0, pad_y, 11.0, pad_y).gap(3.0).radius(RADII.control).fill(p.surface.alpha(165)),
+    let keys: Vec<u64> = group.iter().map(|item| folds.next_key(item)).collect();
+    let open = folds.chosen(&keys) == Some(true);
+    let card = ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(FOLD_H)).gap(FOLD_GAP));
+    let name = format!("{} {summary}", if open { "Fold" } else { "Show" });
+    let line = fold_line(ui, card, p, f, p.amber.alpha(180), &line_text(open, &summary, ""), &name);
+    folds.add(line, keys, !open);
+    if !open {
+        return card;
+    }
+    let mut lines = tool_group_lines(group, TOOL_LINES);
+    if let before @ 1.. = group.len() - lines.len() {
+        lines.insert(0, format!("+{before} more before these"));
+    }
+    let box_h = 14.0 + TOOL_LINE_H * lines.len() as f32;
+    let calls = ui.column(
+        card,
+        Style::new().w(Len::Fill(1.0)).h(Len::Px(box_h)).pad(12.0, 7.0, 12.0, 7.0).radius(RADII.control).fill(p.code_bg).border(1.0, p.line),
     );
-    let header_h = if details.is_empty() { 28.0 } else { 16.0 };
-    let header = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(header_h)).gap(8.0).cross(Align::Center));
-    ui.column(header, Style::new().size(5.0, 5.0).radius(2.5).fill(p.amber.alpha(180)));
-    ui.text(header, Label::new(&summary, f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)));
-    for line in &details {
-        ui.text(card, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(190)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
+    for line in &lines {
+        ui.text(calls, Label::new(line, f.tab, TEXT_SECONDARY, p.body.alpha(210)).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(TOOL_LINE_H)));
     }
-    if earlier > 0 {
-        ui.text(card, Label::new(&format!("+{earlier} earlier actions"), f.tab, TEXT_SECONDARY, p.muted.alpha(165)), Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).pad(13.0, 0.0, 0.0, 0.0));
-    }
+    ui.nodes[card].style.h = Len::Px(FOLD_H + FOLD_GAP + box_h);
     card
+}
+
+fn thought_paragraph(text: &str, p: &Palette, f: &crate::theme::Fonts) -> Paragraph {
+    Paragraph::new(text, f.sans, TEXT_UI, p.muted).leading(leading(f.sans, LINE_PROSE))
+}
+
+/// What a folded thought says beside its name: how it begins, or how long it is where there is no room for words.
+pub(super) fn thought_hint(text: &str, width: f32) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    if width < THOUGHT_WORDS_FROM {
+        return crate::project_picker::plural(lines.count(), "line");
+    }
+    let first = truncate_clean(lines.next().unwrap_or_default().trim_start_matches(['#', ' ']), 200);
+    truncate_clean(&crate::markdown::plain(&crate::markdown::inline(&first).spans), 55)
+}
+
+/// `text` up to the byte `most`, cut between two letters.
+fn head_of(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    let end = (0..=most).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+    &text[..end]
+}
+
+/// The end of a thought that fills no more than [`LIVE_LINES`] lines at `width`, and whether something is before it.
+fn last_lines(text: &str, p: &Palette, f: &crate::theme::Fonts, width: f32) -> (String, bool) {
+    const AT_MOST: usize = 700;
+    const STEP: usize = 40;
+    let height = |t: &str| para_height(&thought_paragraph(t, p, f), width);
+    let most = height(&["x"; LIVE_LINES].join("\n")) + 0.5;
+    let mut from = text.char_indices().rev().nth(AT_MOST - 1).map_or(0, |(i, _)| i);
+    loop {
+        let rest = text[from..].trim_start();
+        from = text.len() - rest.len();
+        let shown = if from == 0 { rest.to_string() } else { format!("\u{2026} {rest}") };
+        if height(&shown) <= most {
+            return (shown, from > 0);
+        }
+        // On to a word further down, or to any letter where there are no spaces. Of a few short lines, to the next one.
+        let mut further = rest.char_indices().skip(STEP);
+        from += match (further.next(), rest.find('\n')) {
+            (Some((any, _)), _) => further.take(STEP).find(|(_, c)| c.is_whitespace()).map_or(any, |(i, _)| i),
+            (None, Some(line)) => line,
+            (None, None) => return (shown, from > 0),
+        };
+    }
+}
+
+/// What the agent thought: one line until it is opened, then all of it. `now`: it is the thought the agent has at this
+/// moment, and its last lines show.
+#[allow(clippy::too_many_arguments)]
+fn render_thought(
+    ui: &mut Ui,
+    ids: &mut Ids,
+    p: &Palette,
+    f: &crate::theme::Fonts,
+    message_idx: usize,
+    item: &FeedItem<'_>,
+    feed_inner_w: f32,
+    folds: &mut FeedFolds,
+    now: bool,
+) {
+    let text = item.text.trim();
+    let hint = thought_hint(text, feed_inner_w);
+    let key = folds.next_key(item);
+    // The stripe and its gap (20), and slack for the scroll bar and for rounding at every zoom.
+    let para_w = (feed_inner_w - 38.0).max(160.0);
+    let chosen = folds.chosen(&[key]);
+    let (shown, opens, note) = match chosen {
+        Some(true) => {
+            let head = head_of(text, THOUGHT_MOST);
+            let note = (head.len() < text.len())
+                .then(|| format!("The first {} of {}. Copy Message in the right-click menu has all of it.", fmt_bytes(head.len() as u64), fmt_bytes(text.len() as u64)));
+            (Some(head.to_string()), false, note)
+        }
+        None if now => {
+            let (last, cut) = last_lines(text, p, f, para_w);
+            (Some(last), cut, None)
+        }
+        _ => (None, true, None),
+    };
+    let card = ui.column(ids.insp_messages_list, Style::new().w(Len::Fill(1.0)).h(Len::Px(FOLD_H)).gap(FOLD_GAP));
+    let what = if now { "Thinking" } else { "Thought" };
+    let line = fold_line(ui, card, p, f, THOUGHT_INK, &line_text(shown.is_some(), what, &hint), &thought_name(opens, &hint));
+    folds.add(line, vec![key], opens);
+    let mut body = None;
+    if let Some(shown) = shown {
+        let para = thought_paragraph(&shown, p, f);
+        let para_h = (para_height(&para, para_w).ceil() + 6.0).max(20.0);
+        let note_h = if note.is_some() { 20.0 } else { 0.0 };
+        let row = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(para_h + note_h)).pad(8.0, 0.0, 0.0, 0.0).gap(12.0));
+        ui.column(row, Style::new().w(Len::Px(2.0)).h(Len::Fill(1.0)).radius(1.0).fill(THOUGHT_INK.alpha(110)));
+        let words = ui.column(row, Style::new().w(Len::Fill(1.0)).h(Len::Px(para_h + note_h)));
+        // As wide as it was measured, so it wraps just as it was measured.
+        let said = ui.paragraph(words, para, Style::new().w(Len::Px(para_w)).h(Len::Px(para_h)));
+        ui.set_selectable(said);
+        if let Some(note) = note {
+            ui.text(words, Label::new(&note, f.sans_med, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(note_h)));
+        }
+        ui.nodes[card].style.h = Len::Px(FOLD_H + FOLD_GAP + para_h + note_h + 4.0);
+        body = Some(row);
+    }
+    if now {
+        folds.add_live(card, line, body, key, hint);
+    }
+    ids.set_context_target(
+        card,
+        ContextMenuTarget::FeedMessage {
+            message_idx,
+            text: item.text.to_string(),
+            markdown: item.text.to_string(),
+            code: super::context_menus_actions::extract_first_code_block(item.text),
+            command: None,
+            target_path: None,
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -290,48 +421,6 @@ fn render_single_message(
 ) {
     let parent = ids.insp_messages_list;
     match item.role {
-        "thinking" => {
-            // Account for card horizontal padding (24px) + borders/scrollbar rounding slack so wrapped
-            // lines never exceed the computed paragraph height and overflow the Thinking card border.
-            let para_w = (feed_inner_w - 38.0).max(160.0);
-            let thought = truncate_clean(item.text, 480);
-            let para = Paragraph::new(&thought, f.sans, TEXT_SECONDARY, p.muted).leading(leading(f.sans, LINE_PROSE));
-            let ph = (para_height(&para, para_w).ceil() + 4.0).max(18.0);
-            let card = ui.column(
-                parent,
-                Style::new().w(Len::Fill(1.0)).pad(12.0, 9.0, 12.0, 9.0).gap(5.0).radius(RADII.control).fill(p.surface.alpha(145)).border(1.0, p.line),
-            );
-            let head = ui.row(card, Style::new().w(Len::Fill(1.0)).h(Len::Px(18.0)).gap(6.0).cross(Align::Center));
-            ui.column(head, Style::new().size(5.0, 5.0).radius(2.5).fill(Color::hex(0x9B8AFB)));
-            ui.text(head, Label::new("Thinking", f.sans_semi, TEXT_SECONDARY, p.muted), Style::new().w(Len::Fill(1.0)));
-            let text = ui.paragraph(card, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(ph)));
-            ui.set_selectable(text);
-            ids.set_context_target(
-                card,
-                ContextMenuTarget::FeedMessage {
-                    message_idx,
-                    text: item.text.to_string(),
-                    markdown: item.text.to_string(),
-                    code: super::context_menus_actions::extract_first_code_block(item.text),
-                    command: None,
-                    target_path: None,
-                },
-            );
-        }
-        "tool" => {
-            let card = render_tool_group_pill(ui, parent, p, f, std::slice::from_ref(item));
-            ids.set_context_target(
-                card,
-                ContextMenuTarget::FeedMessage {
-                    message_idx,
-                    text: item.text.to_string(),
-                    markdown: item.text.to_string(),
-                    code: super::context_menus_actions::extract_first_code_block(item.text),
-                    command: super::context_menus_actions::extract_tool_command(item.text, item.tool_name),
-                    target_path: None,
-                },
-            );
-        }
         ROLE_AGENT_MAIL_IN | ROLE_AGENT_MAIL_OUT => {
             let incoming = item.role == ROLE_AGENT_MAIL_IN;
             let parsed = parse_rich_message(item.text);
@@ -896,7 +985,9 @@ mod tests {
             timestamp: None,
             tool_name: Some("run_command"), note: None, mail_peer: None,
         }];
-        assert_eq!(summarize_tool_group(&items), "run_command");
+        assert_eq!(summarize_tool_group(&items), "1 tool · run_command");
+        let named = FeedItem { role: "tool", text: "read_file · main.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None };
+        assert_eq!(summarize_tool_group(&[named]), "1 tool · read_file main.rs");
     }
 
     #[test]
@@ -913,25 +1004,42 @@ mod tests {
     }
 
     #[test]
-    fn tool_group_recent_details_strips_name_prefix_and_keeps_latest_four() {
-        let items = vec![
-            FeedItem { role: "tool", text: "read_file · a.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "Tool: grep", timestamp: None, tool_name: Some("grep"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "read_file · b.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "edit_file · c.rs", timestamp: None, tool_name: Some("edit_file"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "run_command · Check git status", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "read_file · charts.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
-        ];
-        assert_eq!(
-            tool_group_recent_details(&items, 4),
-            vec![
-                "read_file · b.rs",
-                "edit_file · c.rs",
-                "run_command · Check git status",
-                "read_file · charts.rs",
-            ]
-        );
+    fn an_opened_group_lists_every_call_and_the_last_of_very_many() {
+        let call = |text, name| FeedItem { role: "tool", text, timestamp: None, tool_name: Some(name), note: None, mail_peer: None };
+        let items = [call("read_file · a.rs", "read_file"), call("Tool: grep", "grep"), call("run_command · Check git status", "run_command")];
+        assert_eq!(tool_group_lines(&items, 40), ["read_file · a.rs", "grep", "run_command · Check git status"]);
+        assert_eq!(tool_group_lines(&items, 2), ["grep", "run_command · Check git status"]);
+        assert_eq!(tool_group_lines(&items[..1], 40), ["read_file · a.rs"], "one call says all of itself too");
         assert_eq!(clean_tool_detail("read_file · charts.rs", Some("read_file")), "charts.rs");
-        assert!(tool_group_recent_details(&items[..1], 4).is_empty());
+    }
+
+    #[test]
+    fn a_folded_thought_says_how_it_begins_or_how_long_it_is() {
+        let thought = "\n**Checking the `borders`**\n\nThey are two pixels wide.\nThey should be one.";
+        assert_eq!(thought_hint(thought, 780.0), "Checking the borders");
+        assert_eq!(thought_hint(thought, 300.0), "3 lines");
+        assert_eq!(thought_hint("One", 300.0), "1 line");
+        assert_eq!(thought_hint(&"word ".repeat(50), 780.0).chars().count(), 56, "55 letters and the mark of the cut");
+    }
+
+    #[test]
+    fn a_thought_in_the_making_shows_its_last_lines_only() {
+        let (p, f) = (crate::theme::DARK, fonts());
+        assert_eq!(last_lines("Short.", &p, &f, 700.0), ("Short.".to_string(), false));
+        let four = para_height(&thought_paragraph("x\nx\nx\nx", &p, &f), 700.0) + 0.5;
+        let words: String = (0..900).map(|i| format!("word{i} ")).collect();
+        for (text, end) in [(words.trim(), "word899"), (&*"é".repeat(3_000), "é"), ("a\nb\nc\nd\ne\nf", "f")] {
+            for width in [160.0, 700.0] {
+                let (shown, cut) = last_lines(text, &p, &f, width);
+                assert!(shown.ends_with(end) && para_height(&thought_paragraph(&shown, &p, &f), width) <= four, "{width}: {shown}");
+                assert_eq!(cut, shown.starts_with('\u{2026}'));
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_is_cut_between_two_letters() {
+        assert_eq!(head_of("ééé", 3), "é");
+        assert_eq!(head_of("ééé", 6), "ééé");
     }
 }

@@ -115,6 +115,55 @@ impl HearthApp {
         }
     }
 
+    /// Asks for a project's picture. The dialog waits for the person, and the file is read: both on a thread.
+    pub(crate) fn choose_project_icon(&mut self, repo: &str) {
+        if self.icon_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.icon_rx = Some((rx, repo.to_string()));
+        // A test never opens a dialog.
+        if !cfg!(test) {
+            let owner = crate::picker::front_window();
+            std::thread::spawn(move || {
+                let chosen = crate::picker::pick_image(owner).map(|path| (crate::project_icons::can_show(&path), path));
+                drop(tx.send(chosen));
+            });
+        }
+    }
+
+    /// Takes in the picture that was chosen, and what was read for the list.
+    pub(crate) fn drain_project_icons(&mut self, ui: &mut Ui) {
+        self.state.drain_sidebar(ui, &mut self.ids);
+        let Some((rx, repo)) = &self.icon_rx else { return };
+        let (chosen, repo) = match rx.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            other => (other.ok().flatten(), repo.clone()),
+        };
+        self.icon_rx = None;
+        match chosen {
+            Some((true, path)) => self.save_project_icon(ui, &repo, Some(&path)),
+            Some((false, _)) => {
+                self.state.toast = Some("Hearth cannot show that picture. Choose a PNG, JPEG or ICO file on this PC.".into());
+                self.state.refresh_banner(ui, &self.ids);
+            }
+            None => {}
+        }
+    }
+
+    pub(crate) fn save_project_icon(&mut self, ui: &mut Ui, repo: &str, image: Option<&std::path::Path>) {
+        match save_config_guarded(&self.base_paths, |cfg| cfg.set_project_icon(repo, image)) {
+            Ok(_) => {
+                self.config.set_project_icon(repo, image);
+                self.state.set_project_icon(ui, &mut self.ids, repo, image);
+            }
+            Err(e) => {
+                self.state.toast = Some(format!("The project's picture was not saved: {e}"));
+                self.state.refresh_banner(ui, &self.ids);
+            }
+        }
+    }
+
     /// Takes an event if it is the picker's.
     pub(crate) fn on_projects_event(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         let outcome = self.projects.handle(ui, ev);

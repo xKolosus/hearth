@@ -11,6 +11,7 @@ use super::RelayUiState;
 use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{format_tokens, WorkspaceSnapshot};
 use hyperpane::widgets::{Align, Key, Label, Len, Mods, Paragraph, Style, Ui};
+use std::path::Path;
 
 const CONFIRM_W: f32 = 392.0;
 const CONFIRM_PAD: f32 = 18.0;
@@ -320,6 +321,24 @@ pub fn collapse_all_repos(state: &mut RelayUiState, ui: &mut Ui, ids: &mut super
     state.threads_sig = 0;
     state.refresh_sidebar_threads(ui, ids);
     ui.damage_all();
+}
+
+impl RelayUiState {
+    /// Shows `image` for `repo`, or with none the icon in its folder. The file is read again, also when its path is the
+    /// one chosen before.
+    pub fn set_project_icon(&mut self, ui: &mut Ui, ids: &mut super::Ids, repo: &str, image: Option<&Path>) {
+        self.config.set_project_icon(repo, image);
+        self.project_icons.read_again(repo);
+        self.redraw_projects(ui, ids);
+    }
+
+    /// The projects again, after one was kept or got another picture.
+    pub fn redraw_projects(&mut self, ui: &mut Ui, ids: &mut super::Ids) {
+        self.threads_sig = 0;
+        self.refresh_repo_sidebar(ui, ids);
+        self.refresh_sidebar_threads(ui, ids);
+        ui.damage_all();
+    }
 }
 
 /// Sets every inspector section open or closed in a single refresh.

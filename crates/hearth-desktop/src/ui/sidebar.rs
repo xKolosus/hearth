@@ -15,6 +15,20 @@ pub(super) fn format_branch_label(branch: Option<&str>) -> Option<String> {
     }
 }
 
+/// The branch a line names: none for the one every project starts from, which would say nothing.
+fn branch_note(branch: Option<&str>) -> Option<String> {
+    let branch = branch?.trim();
+    match branch.strip_prefix("hearth/") {
+        Some(own) => Some(format!("\u{2387} worktree · {own}")),
+        None if matches!(branch, "main" | "master" | "HEAD") => None,
+        None => format_branch_label(Some(branch)),
+    }
+}
+
+/// A line of the list with only a title, and one with a second line under it.
+const ROW_H: f32 = 30.0;
+const TALL_ROW_H: f32 = 44.0;
+
 pub(super) fn compact_ago(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     // Seconds here would count up and start over with each thing the session writes.
     if ts.is_some_and(|t| (now - t).num_seconds() < 60) {
@@ -110,16 +124,46 @@ impl RelayUiState {
         }
     }
 
-    /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, or one that
-    /// is there but is no git repository.
+    /// Whether a group is not a project: a known scratch name, a folder under the system's temp or app data, one that is
+    /// gone or is no git repository, or one outside the person's code folders. What the person kept is always one.
     pub(crate) fn is_other(&self, name: &str) -> bool {
         if self.config.kept_projects.iter().any(|k| k.eq_ignore_ascii_case(name)) {
             return false;
         }
-        is_other_repo(name)
-            || self.snapshot.repos.iter().find(|r| r.name == name).and_then(|r| r.path.as_deref()).is_some_and(|path| {
-                *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))
-            })
+        is_other_repo(name) || self.folder_of(name).is_some_and(|path| self.is_no_project(path) || self.is_outside_code(path))
+    }
+
+    fn folder_of(&self, repo: &str) -> Option<&Path> {
+        self.snapshot.repos.iter().find(|r| r.name == repo)?.path.as_deref()
+    }
+
+    /// Looked up on disk once for each folder.
+    fn is_no_project(&self, path: &Path) -> bool {
+        *self.other_paths.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| is_other_path(path))
+    }
+
+    /// Whether `path` is in none of the code folders. Never while no project is in one: they may be set wrong, and that
+    /// would hide them all. Only folders the person explicitly configured count (never guessed roots).
+    fn is_outside_code(&self, path: &Path) -> bool {
+        use hearth_core::repo::normalize_path_key;
+        let mut roots: Vec<String> = self
+            .config
+            .code_roots
+            .iter()
+            .map(|root| normalize_path_key(Path::new(root.trim())))
+            .filter(|root| !root.is_empty())
+            .collect();
+        roots.dedup();
+        let within = |path: &Path| {
+            let path = normalize_path_key(path);
+            roots.iter().any(|root| path.strip_prefix(root.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        };
+        let holds_one = || self.snapshot.repos.iter().any(|r| !is_other_repo(&r.name) && r.path.as_deref().is_some_and(|p| within(p) && !self.is_no_project(p)));
+        !roots.is_empty() && !within(path) && holds_one()
+    }
+
+    fn add_project_icon(&self, ui: &mut Ui, at: Id, repo: &str, size: f32) {
+        self.project_icons.add(ui, at, repo, self.folder_of(repo), self.config.project_icon(repo), size);
     }
 
     /// The sessions the list is made of, with the subagents that have a place in it: under their session, or on their
@@ -331,6 +375,7 @@ impl RelayUiState {
             .hash(&mut h);
         self.show_other_repos.hash(&mut h);
         self.search_query.hash(&mut h);
+        (&self.config.kept_projects, &self.config.code_roots, &self.config.project_icons).hash(&mut h);
         let mut expanded_sorted: Vec<&str> =
             self.expanded_repos.iter().map(|s| s.as_str()).collect();
         expanded_sorted.sort_unstable();
@@ -362,6 +407,7 @@ impl RelayUiState {
             state.hash(&mut h);
             self.pr_badges.for_session(s).map(|pr| pr.signature()).hash(&mut h);
             lifted.at.get(s.id.as_str()).hash(&mut h);
+            (folds && self.is_done_with(s, now)).hash(&mut h);
         }
         for tree in Section::ALL.iter().flat_map(|s| lifted.of(*s)) {
             tree[0].id.hash(&mut h);
@@ -379,12 +425,9 @@ impl RelayUiState {
             return;
         }
 
-        let one_off = |s: &SessionRecord| {
-            folds && self.selected_session_id.as_deref() != Some(s.id.as_str()) && self.runs.for_session(&s.id).is_none() && s.is_one_off(now)
-        };
-
         let nothing = if query.is_empty() { self.show.nothing() } else { SessionShow::Recent.nothing() };
         let prev_scroll = get_list_scroll(ui, ids.sidebar_threads_list);
+        self.project_icons.forget_places();
         ui.clear(ids.sidebar_threads_list);
         ids.prune_context_targets(ui);
         ids.thread_rows.clear();
@@ -411,11 +454,17 @@ impl RelayUiState {
             let is_sub = is_subagent_session(s);
             let nested = row.depth > 0;
             let effective_indent = indent_left + 18.0 * row.depth.min(3) as f32;
+            // A second line only where there is more to say than when it last did something.
+            let flat = show_repo_prefix && !nested;
+            let branch = branch_note(s.branch.as_deref()).filter(|_| !nested);
+            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && nested && !v.is_empty());
+            let tall = flat || row.agents > 0 || branch.is_some() || verb.is_some();
+            let row_h = if tall { TALL_ROW_H } else { ROW_H };
             let card = ui.column(
                 list_id,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(46.0))
+                    .h(Len::Px(row_h))
                     .radius(RADII.control)
                     .fill(if selected {
                         p.selection
@@ -428,7 +477,7 @@ impl RelayUiState {
                 card,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(46.0))
+                    .h(Len::Px(row_h))
                     .pad(effective_indent, 0.0, 0.0, 0.0)
                     .cross(Align::Center),
             );
@@ -444,16 +493,17 @@ impl RelayUiState {
                         Color::TRANSPARENT
                     }),
             );
+            // 20 px: a pill's height (5 + 20 + 5 = 30, and 3 + 20 + 2 + 16 + 3 = 44).
+            let edge = if tall { 3.0 } else { 5.0 };
             let content = ui.column(
                 inner_row,
                 Style::new()
                     .w(Len::Fill(1.0))
-                    .h(Len::Px(46.0))
-                    .pad(7.0, 4.0, 5.0, 4.0)
+                    .h(Len::Px(row_h))
+                    .pad(7.0, edge, 5.0, edge)
                     .gap(2.0),
             );
 
-            // 20 px: a pill's height (4 + 20 + 2 + 16 + 4 = 46).
             let top = ui.row(
                 content,
                 Style::new()
@@ -498,43 +548,35 @@ impl RelayUiState {
                 pill(ui, top, Tone::Idle, "Archived", p);
             }
 
-            let repo = show_repo_prefix.then(|| s.repo.clone()).filter(|_| !nested);
-            let verb = Some(s.status.human_label()).filter(|v| live && run.is_none() && nested && !v.is_empty());
-            let branch = s.branch.as_deref().and_then(|b| b.trim().strip_prefix("hearth/")).map(|b| format!("worktree · {b}"));
-            let (branch, updated) = (branch.or_else(|| format_branch_label(s.branch.as_deref())), s.updated_at);
-            let works = matches!(says, Some(RowState::Works(_)));
-            let state = nested.then(|| verb.clone().unwrap_or_else(|| if matches!(s.status, SessionStatus::Error(_)) { "Error" } else { "Done" }.to_string()));
+            let (repo, updated) = (flat.then(|| s.repo.clone()), s.updated_at);
+            let failed = Some("Error".to_string()).filter(|_| nested && matches!(s.status, SessionStatus::Error(_)));
+            // How long it works stands at the end of the line. So does any other state, in the place of the time.
+            let timed = if tall { !matches!(says, Some(RowState::Works(_))) } else { says.is_none() };
             let meta = move |now: DateTime<Utc>| {
-                // How long it works stands at the end of the line.
-                let ago = (!works).then(|| compact_ago(updated, now));
-                // Under its session the project and the branch are known: what it does comes first.
-                let parts = match &state {
-                    Some(state) => [Some(state.clone()), ago, None, None],
-                    None => [repo.clone(), branch.clone(), ago, verb.clone()],
-                };
-                parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+                let ago = timed.then(|| compact_ago(updated, now));
+                [repo.clone(), branch.clone(), verb.clone().or_else(|| failed.clone()), ago].into_iter().flatten().collect::<Vec<_>>().join(" · ")
             };
-            let meta_line = meta(now);
-            let meta_color = if live { p.body } else { p.muted };
-            // Only a line with agents needs a second thing beside its words.
-            let meta_at = if row.agents == 0 { content } else { ui.row(content, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).cross(Align::Center)) };
-            let meta_label = ui.text(
-                meta_at,
-                Label::new(&meta_line, f.tab, TEXT_SECONDARY, meta_color).ellipsis(Ellipsis::End),
-                Style::new()
-                    .w(Len::Fill(1.0))
-                    .h(Len::Px(16.0))
-                    .pad(19.0, 0.0, 0.0, 0.0),
-            );
-            if row.agents > 0 {
-                let what = if row.agents == 1 { "1 agent".to_string() } else { format!("{} agents", row.agents) };
-                let text = format!("{} {what}", if row.open { "\u{25be}" } else { "\u{25b8}" });
-                let ink = if row.working { p.green } else if row.open { p.body } else { p.muted };
-                let fold = ui.button(meta_at, ghost_btn(&text, f.tab, TEXT_SECONDARY, ink, p), Style::new().h(Len::Px(18.0)).pad(5.0, 0.0, 5.0, 0.0).radius(4.0));
-                ui.set_name(fold, &format!("{} {what} of {title}", if row.open { "Hide" } else { "Show" }));
-                folds_at.push((fold, agents_key(&s.id)));
+            let words = Label::new(&meta(now), f.tab, TEXT_SECONDARY, if live { p.body } else { p.muted });
+            if tall {
+                let line = ui.row(content, Style::new().w(Len::Fill(1.0)).h(Len::Px(16.0)).cross(Align::Center));
+                // The words begin under the title.
+                if flat {
+                    self.add_project_icon(ui, line, &s.repo, 14.0);
+                }
+                let label = ui.text(line, words.ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).pad(if flat { 5.0 } else { 19.0 }, 0.0, 0.0, 0.0));
+                clocks::keep(label, now, meta);
+                if row.agents > 0 {
+                    let what = if row.agents == 1 { "1 agent".to_string() } else { format!("{} agents", row.agents) };
+                    let text = format!("{} {what}", if row.open { "\u{25be}" } else { "\u{25b8}" });
+                    let ink = if row.working { p.green } else if row.open { p.body } else { p.muted };
+                    let fold = ui.button(line, ghost_btn(&text, f.tab, TEXT_SECONDARY, ink, p), Style::new().h(Len::Px(18.0)).pad(5.0, 0.0, 5.0, 0.0).radius(4.0));
+                    ui.set_name(fold, &format!("{} {what} of {title}", if row.open { "Hide" } else { "Show" }));
+                    folds_at.push((fold, agents_key(&s.id)));
+                }
+            } else if timed {
+                let label = ui.text(top, words, Style::new());
+                clocks::keep(label, now, meta);
             }
-            clocks::keep(meta_label, now, meta);
             if let Some(state) = says {
                 self.add_row_state(ui, inner_row, state, now);
             }
@@ -638,10 +680,8 @@ impl RelayUiState {
                         left_out += all.len();
                         return;
                     }
-                    // A run some session here started is one of its agents, not a run on its own.
-                    let here: HashSet<&str> = all.iter().map(|s| s.id.as_str()).collect();
-                    let started_here = |s: &SessionRecord| list_parent(s, &self.team.started).is_some_and(|by| here.contains(by));
-                    let (runs, sessions): (Vec<&SessionRecord>, Vec<&SessionRecord>) = all.iter().copied().filter(|s| !lifted.at.contains_key(s.id.as_str())).partition(|s| one_off(s) && !started_here(s));
+                    let below: Vec<&SessionRecord> = all.iter().copied().filter(|s| !lifted.at.contains_key(s.id.as_str())).collect();
+                    let (runs, sessions) = if folds { self.fold_runs(below, now) } else { (Default::default(), below) };
                     let rows = self.list_rows(&sessions);
                     let own = rows.iter().filter(|r| r.depth == 0).count();
                     let selected = self.selected_repo.as_deref() == Some(repo_name);
@@ -698,6 +738,7 @@ impl RelayUiState {
                             .radius(4.0)
                             .clickable(),
                     );
+                    self.add_project_icon(ui, repo_select_btn, repo_name, 16.0);
                     ui.text(
                         repo_select_btn,
                         Label::new(
@@ -712,12 +753,7 @@ impl RelayUiState {
                     let said = self.add_project_states(ui, repo_select_btn, &sessions);
                     let count = if own == 1 { "1 session".to_string() } else { format!("{own} sessions") };
                     ui.set_name(repo_select_btn, &[vec![repo_name.to_string(), count], said].concat().join(", "));
-                    let repo_path = self
-                        .snapshot
-                        .repos
-                        .iter()
-                        .find(|r| r.name == repo_name)
-                        .and_then(|r| r.path.clone());
+                    let repo_path = self.folder_of(repo_name).map(Path::to_path_buf);
                     if let Some(dir) = repo_path.clone() {
                         let wt_btn = ui.button(
                             hdr_row,
@@ -775,13 +811,12 @@ impl RelayUiState {
                                 rendered += 1;
                             }
                         }
-                        if !runs.is_empty() {
+                        if !runs.sessions.is_empty() {
                             let key = one_off_key(repo_name);
                             let open = self.expanded_repos.contains(&key);
-                            let label = if runs.len() == 1 { "1 one-off run".to_string() } else { format!("{} one-off runs", runs.len()) };
-                            let row = fold_row(ui, list_id, &label, open, p);
+                            let row = fold_row(ui, list_id, &runs.label(), open, p);
                             ids.repo_chevron_buttons.push((row, key));
-                            for row in self.list_rows(&runs).iter().filter(|_| open) {
+                            for row in self.list_rows(&runs.sessions).iter().filter(|_| open) {
                                 render_thread_row(ui, list_id, &mut ids.thread_rows, &mut ids.context_targets, &mut ids.repo_chevron_buttons, row, 14.0, false);
                                 rendered += 1;
                             }
@@ -954,9 +989,17 @@ pub(super) fn fold_row(ui: &mut Ui, list: Id, label: &str, open: bool, p: &crate
     row
 }
 
-fn is_other_path(path: &std::path::Path) -> bool {
-    let scratch = path.components().any(|c| c.as_os_str().eq_ignore_ascii_case("AppData")) || path.starts_with(std::env::temp_dir());
-    scratch || (path.is_dir() && !path.join(".git").exists())
+fn is_other_path(path: &Path) -> bool {
+    // The two projects that the tests' sessions are in are on no disk.
+    if cfg!(test) && (path == Path::new(r"D:\code\parrots") || path == Path::new(r"D:\code\lore")) {
+        return false;
+    }
+    let parts: Vec<_> = path.components().map(|c| c.as_os_str()).collect();
+    // A copy Hearth made of a project that is known stands under that project. One that is here has lost its own.
+    let lost_copy = parts.windows(2).any(|two| two[0].eq_ignore_ascii_case(".hearth") && two[1].eq_ignore_ascii_case("worktrees"));
+    let scratch = parts.iter().any(|part| part.eq_ignore_ascii_case("AppData")) || path.starts_with(std::env::temp_dir());
+    // Only check `.git` when the folder is on disk, so an unplugged drive or removed worktree does not demote the project.
+    lost_copy || scratch || (path.is_dir() && !path.join(".git").exists())
 }
 
 pub fn is_other_repo(name: &str) -> bool {

@@ -418,7 +418,7 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
     } else {
         format!("Filter to {repo}")
     };
-    vec![
+    let mut entries = vec![
         new_session_submenu(repo),
         MenuEntry::Item(MenuItem::new("repo_new_worktree", "New Worktree\u{2026}").shortcut("Ctrl+Shift+N")),
         MenuEntry::Item(worktrees),
@@ -428,10 +428,20 @@ fn build_repo_header(repo: &str, path: Option<&PathBuf>, state: &RelayUiState) -
         MenuEntry::Item(open_term),
         MenuEntry::Item(archive_old_item(repo, state)),
         MenuEntry::Item(MenuItem::new("repo_filter", filter_label)),
+        MenuEntry::Item(MenuItem::new("repo_set_icon", "Set Project Icon\u{2026}")),
+    ];
+    if state.config.project_icon(repo).is_some() {
+        entries.push(MenuEntry::Item(MenuItem::new("repo_reset_icon", "Reset Project Icon")));
+    }
+    if state.is_other(repo) {
+        entries.push(MenuEntry::Item(MenuItem::new("repo_keep", "Keep as Project")));
+    }
+    entries.extend([
         MenuEntry::Item(MenuItem::new("repo_hide", "Hide Project")),
         MenuEntry::Item(MenuItem::new("repo_expand_all", "Expand All")),
         MenuEntry::Item(MenuItem::new("repo_collapse_all", "Collapse All")),
-    ]
+    ]);
+    entries
 }
 
 fn build_feed_message(on_link: bool, has_selection: bool, has_code: bool, has_command: bool, has_target_path: bool) -> Vec<MenuEntry> {

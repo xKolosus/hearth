@@ -199,3 +199,46 @@ fn projects_without_recent_sessions_stand_level_with_the_projects() {
     let r = ui.nodes[chevron].rect;
     assert!(ink >= r.x && ink < r.right(), "its arrow stands under the project's: {ink} and {r:?}");
 }
+
+/// The state with `lore` in `folder`.
+fn lore_in(folder: &Path) -> RelayUiState {
+    let mut snap = multi_repo_snapshot();
+    snap.repos.iter_mut().find(|r| r.name == "lore").unwrap().path = Some(folder.to_path_buf());
+    build(snap).2
+}
+
+#[test]
+fn a_folder_that_has_no_git_or_is_a_lost_copy_is_no_project() {
+    // This crate's folder is there, and the repository's `.git` is further up.
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for folder in [here.to_path_buf(), here.join(".hearth").join("worktrees").join("lore-1")] {
+        let mut state = lore_in(&folder);
+        assert!(state.is_other("lore") && !state.is_other("parrots"), "{}", folder.display());
+        state.config.kept_projects.push("LORE".into());
+        assert!(!state.is_other("lore"), "what the person kept stays: {}", folder.display());
+    }
+    // An offline or missing folder is not demoted until a code_roots rule says it is outside.
+    let offline = lore_in(&here.join("offline-drive"));
+    assert!(!offline.is_other("lore"));
+}
+
+#[test]
+fn a_project_outside_the_code_folders_stands_apart_unless_that_hides_them_all() {
+    let (_, _, mut state) = build(multi_repo_snapshot());
+    for (roots, lore_is_other) in [
+        (vec![], false),
+        (vec!["d:/CODE/"], false),
+        (vec!["D:\\code\\parrots"], true),
+        (vec!["", "d:/code/Parrots"], true),
+        // A folder is not in another one whose name begins the same.
+        (vec!["D:/code/parrots", "D:/code/lo"], true),
+        (vec!["E:/elsewhere"], false),
+    ] {
+        state.config.code_roots = roots.iter().map(|r| r.to_string()).collect();
+        assert_eq!(state.is_other("lore"), lore_is_other, "{roots:?}");
+        assert!(!state.is_other("parrots"), "{roots:?}");
+    }
+    state.config.kept_projects.push("lore".into());
+    state.config.code_roots = vec!["D:/code/parrots".into()];
+    assert!(!state.is_other("lore"));
+}

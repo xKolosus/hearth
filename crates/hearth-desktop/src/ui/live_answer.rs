@@ -165,6 +165,8 @@ impl RelayUiState {
             self.keep_feed_selection(ui);
         }
         ui.clear(node);
+        // It answers now: what it thought before folds.
+        self.feed_folds.settle(ui);
         let head = ui.row(node, Style::new().w(Len::Fill(1.0)).h(Len::Px(22.0)).cross(Align::Center).gap(8.0));
         ui.custom(head, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_provider_logo(c, r, prov)), Style::new().size(16.0, 16.0));
         ui.text(head, Label::new(&who, f.sans_semi, TEXT_UI, p.ink), Style::new().w(Len::Fill(1.0)));

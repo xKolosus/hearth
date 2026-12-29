@@ -221,7 +221,7 @@ impl RelayUiState {
     }
 
     /// Draws the open conversation of another PC. Returns its messages' nodes.
-    pub(super) fn render_other_talk(&self, ui: &mut Ui, ids: &mut Ids, width: f32) -> Vec<Id> {
+    pub(super) fn render_other_talk(&self, ui: &mut Ui, ids: &mut Ids, width: f32, folds: &mut super::feed_folds::FeedFolds) -> Vec<Id> {
         let (p, f) = (self.palette, fonts());
         let Some(t) = self.talk() else { return Vec::new() };
         let list = ids.insp_messages_list;
@@ -255,7 +255,7 @@ impl RelayUiState {
             let first = &group[0];
             if first.who == Who::Tool {
                 let steps: Vec<FeedItem> = group.iter().map(|i| FeedItem { role: "tool", text: &i.text, timestamp: None, tool_name: i.text.split_once(" · ").map(|(tool, _)| tool), note: None, mail_peer: None }).collect();
-                nodes.push(render_tool_group_pill(ui, list, &p, &f, &steps));
+                nodes.push(render_tool_group_pill(ui, list, &p, &f, &steps, folds));
                 continue;
             }
             let own = first.who == Who::Person;

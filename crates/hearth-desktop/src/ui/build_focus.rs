@@ -113,13 +113,15 @@ pub(super) fn build_focus(
     );
     let btn_show_diff = ui.button(
         hdr_row,
-        ghost_btn(&crate::diff_key::button_label(), f.sans_med, TEXT_SECONDARY, p.body, &p),
+        ghost_btn("Changes", f.sans_med, TEXT_SECONDARY, p.body, &p),
         Style::new()
             .h(Len::Px(26.0))
             .pad(6.0, 0.0, 6.0, 0.0)
             .radius(RADII.control),
     );
-    ui.set_name(btn_show_diff, "Show this session's changes");
+    // The key is said here and in the command palette: beside the word it read like the name of a drive.
+    let key = crate::diff_key::diff_key().map(|key| format!(" (key {})", crate::stop_key::key_hint(key)));
+    ui.set_name(btn_show_diff, &format!("Show this session's changes{}", key.unwrap_or_default()));
     let btn_new_worktree = ui.button(
         hdr_row,
         ghost_btn("Worktree", f.sans_med, TEXT_SECONDARY, p.body, &p),
@@ -324,8 +326,8 @@ pub(super) fn build_focus(
         composer_wrap,
         Style::new()
             .w(Len::Fill(1.0))
-            .pad(6.0, 10.0, 12.0, 10.0)
-            .gap(6.0)
+            .pad(6.0, 8.0, 12.0, 8.0)
+            .gap(4.0)
             .radius(RADII.composer)
             .fill(p.surface)
             .border(1.0, p.hairline_strong),

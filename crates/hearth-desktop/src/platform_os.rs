@@ -354,6 +354,13 @@ pub(crate) fn render_screenshots(
             state.sync_feed_width_if_resized(&mut ui, &mut ids);
         }
         state.preload_thumbnails_sync(&mut ui, &ids);
+        for _ in 0..200 {
+            if !state.sidebar_waits() {
+                break;
+            }
+            state.drain_sidebar(&mut ui, &mut ids);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         ui.size = (1420.0, 860.0);
         ui.layout();
         state.sync_anvil_width(&mut ui, &mut ids);

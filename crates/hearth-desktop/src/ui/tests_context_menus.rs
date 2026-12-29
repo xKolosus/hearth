@@ -463,3 +463,25 @@ fn all_dynamic_views_register_context_targets_without_stale_entries() {
     state.switch_view(&mut ui, &mut ids, ViewMode::Claims);
     assert!(ids.context_targets.values().any(|t| matches!(t, ContextMenuTarget::ClaimRow { .. })));
 }
+
+#[test]
+fn a_projects_menu_offers_its_picture_and_to_keep_it_only_where_that_does_something() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    let offers = |ui: &Ui, state: &RelayUiState, repo: &str| {
+        let entries = build_entries(&ContextMenuTarget::RepoHeader { repo: repo.into(), path: None }, ui, state);
+        assert_menu_rules(&entries, repo);
+        let has = |id: &str| entries.iter().any(|e| matches!(e, MenuEntry::Item(it) if it.id == id));
+        ["repo_set_icon", "repo_reset_icon", "repo_keep"].map(has)
+    };
+    assert_eq!(offers(&ui, &state, "lore"), [true, false, false]);
+    assert_eq!(offers(&ui, &state, "scratch-tmp"), [true, false, true]);
+
+    state.set_project_icon(&mut ui, &mut ids, "Lore", Some(Path::new("C:/pictures/lore.png")));
+    assert_eq!(offers(&ui, &state, "lore"), [true, true, false]);
+    state.set_project_icon(&mut ui, &mut ids, "lore", None);
+    state.config.kept_projects.push("Scratch-Tmp".into());
+    state.redraw_projects(&mut ui, &mut ids);
+    assert_eq!(offers(&ui, &state, "lore"), [true, false, false]);
+    assert_eq!(offers(&ui, &state, "scratch-tmp"), [true, false, false]);
+    assert!(ids.repo_buttons.iter().any(|(_, r)| r.as_deref() == Some("scratch-tmp")), "kept, it stands with the projects");
+}
