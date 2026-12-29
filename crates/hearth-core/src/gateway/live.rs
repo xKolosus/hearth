@@ -682,6 +682,16 @@ pub fn session_page(
     id: &str,
     after: Option<u64>,
 ) -> Option<Value> {
+    session_page_with_thoughts(sessions, projects, id, after, false)
+}
+
+fn session_page_with_thoughts(
+    sessions: &[SessionRecord],
+    projects: &[MachineProject],
+    id: &str,
+    after: Option<u64>,
+    thoughts: bool,
+) -> Option<Value> {
     let s = sessions.iter().find(|s| s.id == id).filter(|s| on_allow_list(s, projects))?;
     let mut v = json!({
         "id": s.id,
@@ -693,7 +703,7 @@ pub fn session_page(
         "questions": questions(s),
         "items": [], "next": after, "more": false, "older": false, "fresh": false,
     });
-    match s.source_path.as_deref().map(|p| conversation::read(p, s.provider, after)) {
+    match s.source_path.as_deref().map(|p| conversation::read(p, s.provider, after, thoughts)) {
         Some(Ok(page)) => {
             v["items"] = Value::Array(page.items);
             v["next"] = json!(page.next);
@@ -1532,7 +1542,11 @@ impl GatewaySource for LiveSource {
     }
 
     fn session(&self, id: &str, after: Option<u64>) -> Option<Value> {
-        let mut v = self.with_sessions(|all, projects| session_page(all, projects, id, after))?;
+        self.session_with_thoughts(id, after, false)
+    }
+
+    fn session_with_thoughts(&self, id: &str, after: Option<u64>, thoughts: bool) -> Option<Value> {
+        let mut v = self.with_sessions(|all, projects| session_page_with_thoughts(all, projects, id, after, thoughts))?;
         let run = self.held().into_iter().find(|r| r.session == id);
         v["runs_here"] = json!(run.is_some());
         if let Some(run) = run {

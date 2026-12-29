@@ -151,17 +151,18 @@ fn sessions(v: &Value) -> Vec<OtherSession> {
 }
 
 fn page(v: &Value) -> OtherPage {
-    let item = |i: &Value| OtherItem {
-        who: match i["who"].as_str() {
-            Some("you") => Who::Person,
-            Some("tool") => Who::Tool,
-            _ => Who::Agent,
-        },
-        text: text(&i["text"], MAX_TEXT),
-        at: time(&i["at"]),
+    let item = |i: &Value| {
+        let who = match i["who"].as_str()? {
+            "you" => Who::Person,
+            "tool" => Who::Tool,
+            "agent" => Who::Agent,
+            _ => return None,
+        };
+        let text = text(&i["text"], MAX_TEXT);
+        (!text.is_empty()).then(|| OtherItem { who, text, at: time(&i["at"]) })
     };
     OtherPage {
-        items: list(v, "items").take(MAX_ITEMS).map(item).collect(),
+        items: list(v, "items").take(MAX_ITEMS).filter_map(item).collect(),
         questions: list(v, "questions")
             .take(MAX_QUESTIONS)
             .map(|q| (text(&q["text"], 4_000), list(q, "options").take(MAX_OPTIONS).filter_map(|o| line(o, 300)).collect()))

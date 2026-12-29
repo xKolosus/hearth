@@ -5,9 +5,9 @@
 
 use crate::data::{DiffFile, Job, Line, Question, RepoEntry, Session, Want, WantKind, Window, WorktreeInfo};
 use crate::marks::{self, Sign};
-use crate::prose::Block;
+use crate::prose::{blocks, Block};
 use crate::words::{ago, file_size, many, now, running, to_go};
-use hyperpane::canvas::{Canvas, Color, Path, Rect};
+use hyperpane::canvas::{Canvas, Color, Image, Path, Rect};
 use hyperpane::text::{register_font, shape, Font};
 use hyperpane::theme::Theme;
 use hyperpane::widgets::{Align, Button, Id, Kind, Label, Len, Paragraph, Style, Ui};
@@ -42,6 +42,8 @@ pub mod ink {
     pub const AMBER: Color = Color::hex(0xE5B45B);
     pub const AMBER_BG: Color = Color::hex(0x272015);
     pub const RED: Color = Color::hex(0xE56F72);
+    /// Of what an agent thinks.
+    pub const THOUGHT: Color = Color::hex(0x9B8AFB);
 }
 use ink::*;
 
@@ -107,7 +109,7 @@ pub enum Do {
     Deny(String),
     /// An option of a question, by their numbers.
     Pick(usize, usize),
-    /// Folds the steps that begin at this item out or in.
+    /// Folds the steps that begin at this item, or the thought that it is, out or in.
     Steps(usize),
     /// Shows the projects, asked for anew.
     Projects,
@@ -190,7 +192,7 @@ pub enum Filter {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Part {
     Head { text: String, more: Option<(String, Do)> },
-    /// A head that is tapped to open what it names.
+    /// A project's name beside its tile, tapped to open it.
     Title { text: String, act: Do },
     Group { rows: Vec<Row>, ember: bool },
     Calm { title: String, text: String },
@@ -200,6 +202,8 @@ pub enum Part {
     Prose(Block),
     /// What the agent did between two answers; `first` is the number of its first item.
     Steps { first: usize, all: Vec<String>, open: bool },
+    /// What the agent thought: one line until it is tapped. `at` is the number of its item.
+    Thought { at: usize, text: String, open: bool },
     Doing(String),
     /// Room under the last part of a page.
     End,
@@ -366,8 +370,20 @@ impl Pages {
         self.cut(ui, kept);
     }
 
-    /// Changes the rows of a group that differ, when it holds the same things in the same order.
+    /// Changes the rows of a group that differ, when it holds the same things in the same order; or folds a thought in its
+    /// place, so that nothing around it is made anew.
     fn update(&mut self, ui: &mut Ui, at: usize, node: Id, part: &Part) -> bool {
+        if let (Part::Thought { at: a, text: old, .. }, Part::Thought { at: b, text, open }) = (&self.shown[at].0, part) {
+            if a != b || old != text {
+                return false;
+            }
+            for child in ui.nodes[node].children.clone() {
+                self.drop_node(ui, child);
+            }
+            self.thought(ui, node, *b, text, *open);
+            self.shown[at].0 = part.clone();
+            return true;
+        }
         let (Part::Group { rows: old, ember: a }, Part::Group { rows: new, ember: b }) = (&self.shown[at].0, part) else { return false };
         if a != b || old.len() != new.len() || !old.iter().zip(new).all(|(a, b)| a.is_same_thing(b)) {
             return false;
@@ -420,7 +436,8 @@ impl Pages {
                 row
             }
             Part::Title { text, act } => {
-                let row = ui.row(list, Style::new().w(ALL).h(Len::Px(TOUCH)).pad(4.0, if self.shown.is_empty() { 0.0 } else { 14.0 }, 4.0, 0.0).radius(10.0).gap(8.0).cross(Align::Center).clickable());
+                let row = ui.row(list, Style::new().w(ALL).h(Len::Px(TOUCH)).pad(4.0, if self.shown.is_empty() { 0.0 } else { 14.0 }, 4.0, 0.0).radius(10.0).gap(10.0).cross(Align::Center).clickable());
+                project_tile(ui, row, text, 26.0);
                 ui.text(row, Label::new(text, f.medium, 15.0, BODY), Style::new().w(ALL));
                 ui.custom(row, Rc::new(move |c: &mut dyn Canvas, r: Rect| chevron(c, r, false)), Style::new().size(12.0, 12.0));
                 ui.set_name(row, &format!("Open {text}"));
@@ -511,6 +528,11 @@ impl Pages {
                 }
                 box_
             }
+            Part::Thought { at, text, open } => {
+                let box_ = ui.column(list, Style::new().w(ALL));
+                self.thought(ui, box_, *at, text, *open);
+                box_
+            }
             Part::Doing(what) => {
                 let row = ui.row(list, Style::new().w(ALL).pad(0.0, 14.0, 0.0, 6.0).gap(9.0).cross(Align::Center));
                 dot(ui, row, ACCENT);
@@ -599,6 +621,24 @@ impl Pages {
         self.shown.push((part, node));
     }
 
+    /// The line of a thought, and under it all of the thought once it is open.
+    fn thought(&mut self, ui: &mut Ui, box_: Id, at: usize, text: &str, open: bool) {
+        let f = fonts();
+        let hint = thought_hint(text);
+        let line = ui.row(box_, Style::new().w(ALL).h(Len::Px(TOUCH)).radius(10.0).gap(9.0).cross(Align::Center).clickable());
+        ui.set_name(line, &if open { "Fold the thought".to_string() } else { format!("Show the thought: {hint}") });
+        self.acts.insert(line, Do::Steps(at));
+        dot(ui, line, THOUGHT);
+        ui.custom(line, Rc::new(move |c: &mut dyn Canvas, r: Rect| chevron(c, r, open)), Style::new().size(12.0, 12.0));
+        let words = if open || hint.is_empty() { "Thought".to_string() } else { format!("Thought · {hint}") };
+        ui.text(line, Label::new(&words, f.medium, 14.0, MUTED), Style::new().w(ALL));
+        if open {
+            let body = ui.row(box_, Style::new().w(ALL).pad(3.0, 0.0, 0.0, 10.0).gap(14.0));
+            ui.column(body, Style::new().w(Len::Px(2.0)).h(ALL).radius(1.0).fill(THOUGHT.alpha(110)));
+            ui.paragraph(body, Paragraph::new(text.trim(), f.sans, 14.5, BODY).leading(1.35), Style::new().w(ALL));
+        }
+    }
+
     /// The card of what a turn waits for.
     fn want(&mut self, ui: &mut Ui, list: Id, want: &Want, picked: &[Vec<usize>], may_act: bool, sending: bool) -> Id {
         let f = fonts();
@@ -673,6 +713,13 @@ impl Pages {
                 let text = ui.column(node, Style::new().w(ALL).gap(1.0));
                 ui.text(text, Label::new(&s.title, f.medium, 16.0, INK), Style::new().w(ALL));
                 let under = ui.row(text, Style::new().w(ALL).gap(7.0).cross(Align::Center));
+                if s.mixed && !s.project.is_empty() {
+                    let tile = project_tile(ui, under, &s.project, 18.0);
+                    // At rest, the words beside it name the project.
+                    if s.needs_you || s.doing.is_some() {
+                        ui.set_name(tile, &s.project);
+                    }
+                }
                 let with_pc = |words: &str| s.on.iter().map(String::as_str).chain([words]).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
                 match &s.doing {
                     _ if s.needs_you => {
@@ -867,6 +914,70 @@ fn mark(ui: &mut Ui, parent: Id, provider: &str, name: &str, tile: Color) {
     ui.set_name(id, name);
 }
 
+/// The small picture of a project. It says nothing to a screen reader where the project's name stands beside it.
+fn project_tile(ui: &mut Ui, parent: Id, name: &str, size: f32) -> Id {
+    let name = name.to_string();
+    ui.custom(parent, Rc::new(move |c: &mut dyn Canvas, r: Rect| draw_project_tile(c, r, &name)), Style::new().size(size, size))
+}
+
+/// The tones of the PC's `project_icons.rs`, in its order: a project looks the same on both.
+const TONES: [(u32, u32); 8] = [
+    (0x2A2F3A, 0xA9B8D6),
+    (0x2B3331, 0xA3C4B4),
+    (0x352E29, 0xD2B096),
+    (0x322B36, 0xC0A9CF),
+    (0x34322A, 0xC9C08F),
+    (0x28323A, 0x98BFD0),
+    (0x36292D, 0xD3A3AD),
+    (0x2C2C34, 0xB4B7C4),
+];
+
+/// Always the same for a name, here and on every PC.
+fn tone(name: &str) -> (u32, u32) {
+    let hash = name.to_lowercase().bytes().fold(0x811C_9DC5_u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    TONES[(hash >> 16) as usize % TONES.len()]
+}
+
+/// The first letters of the first two words of a name, as on the PC: "kolosus-site" is KS, "hearth" is H.
+fn initials(name: &str) -> String {
+    let mut found = String::new();
+    let mut before = ' ';
+    for c in name.chars() {
+        let begins = c.is_alphanumeric() && (!before.is_alphanumeric() || (before.is_lowercase() && c.is_uppercase()));
+        if begins && found.chars().count() < 2 {
+            found.extend(c.to_uppercase().next());
+        }
+        before = c;
+    }
+    if found.is_empty() { "?".into() } else { found }
+}
+
+/// A project's initials on a calm tile of its own tone; Hearth's own mark for Hearth.
+pub fn draw_project_tile(c: &mut dyn Canvas, r: Rect, name: &str) {
+    // Under 64 the mark is drawn without the fine lines that would only blur here.
+    const MARK: u32 = 60;
+    thread_local! {
+        static HEARTH: Image = Image::premultiplied(MARK, MARK, hearth_icon::raster(MARK));
+    }
+    if name.eq_ignore_ascii_case("hearth") {
+        HEARTH.with(|mark| c.draw_image(mark, r));
+        return;
+    }
+    let (fill, ink) = tone(name);
+    let (radius, ink) = (r.h * 0.25, Color::hex(ink));
+    c.fill_round_rect(r, radius, Color::hex(fill));
+    c.stroke_round_rect(r, radius, ink.alpha(44), 1.0);
+    let letters = initials(name);
+    let shown: String = if r.w <= 20.0 { letters.chars().take(1).collect() } else { letters };
+    let mut run = shape(fonts().semi, r.h * 0.5, &shown);
+    // With large text the second letter may not fit.
+    if run.width > r.w * 0.88 {
+        run = shape(fonts().semi, r.h * 0.5, &shown.chars().take(1).collect::<String>());
+    }
+    // Capitals stand 0.7 of the size high.
+    c.draw_text(&run, r.x + (r.w - run.width) / 2.0, r.y + r.h / 2.0 + run.size * 0.35, ink);
+}
+
 /// A short word about a thing.
 fn pill(ui: &mut Ui, parent: Id, text: &str, ink: Color) {
     ui.text(parent, Label::new(text, fonts().medium, 12.5, ink), Style::new().pad(8.0, 3.0, 8.0, 3.0).radius(8.0).fill(ALT));
@@ -944,9 +1055,40 @@ fn first_line(t: &str) -> &str {
     t.lines().find(|l| !l.trim().is_empty()).unwrap_or(t).trim()
 }
 
+/// How a thought begins, without the signs of Markdown.
+fn thought_hint(text: &str) -> String {
+    match blocks(first_line(text)).first() {
+        Some(Block::Text(t) | Block::Heading(t) | Block::Point(_, t)) => up_to(t, 40),
+        _ => String::new(),
+    }
+}
+
 fn up_to(t: &str, most: usize) -> String {
     match t.char_indices().nth(most) {
-        Some((end, _)) => format!("{}…", &t[..end]),
+        Some((end, _)) => format!("{}…", t[..end].trim_end()),
         None => t.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_has_the_letters_and_the_tone_it_has_on_the_pc() {
+        for (name, want) in [("hearth", "H"), ("kolosus-site", "KS"), ("loreDesign", "LD"), ("a_b_c", "AB"), ("árbol", "Á"), ("--", "?"), ("", "?"), ("3d.viewer", "3V")] {
+            assert_eq!(initials(name), want, "{name}");
+        }
+        assert_eq!(tone("Harbour"), tone("harbour"));
+        // Worked out apart from this code: another way to choose would part the phone from the PC.
+        assert_eq!([tone("harbour"), tone("lighthouse"), tone("tidepool-shop"), tone("lore")], [TONES[6], TONES[3], TONES[5], TONES[2]]);
+    }
+
+    #[test]
+    fn a_thought_is_hinted_at_by_how_it_begins() {
+        assert_eq!(thought_hint("\n## Look at the **borders**\nThen the rest."), "Look at the borders");
+        assert_eq!(thought_hint("- first `a.rs`"), "first a.rs");
+        assert_eq!(thought_hint("```\ncode\n```"), "");
+        assert_eq!(thought_hint(&"ñ".repeat(60)), format!("{}…", "ñ".repeat(40)));
     }
 }

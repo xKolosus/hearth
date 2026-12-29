@@ -5,7 +5,8 @@ use hearth_phone::app::{App, Ask};
 use hearth_phone::link::{PostError, Said, Why};
 use hearth_phone::words::stop_clock_at;
 use hyperpane::platform::Insets;
-use hyperpane::widgets::Ui;
+use hyperpane::canvas::Rect;
+use hyperpane::widgets::{Kind, Ui};
 use serde_json::{json, Value};
 
 const NOW: i64 = 1_798_225_200;
@@ -149,6 +150,20 @@ impl Hand {
         let hit = all.iter().find(|t| t.0 == words).or_else(|| all.iter().find(|t| t.0.contains(words)));
         hit.map(|t| (t.1, t.2)).unwrap_or_else(|| panic!("no {words:?} in {all:#?}"))
     }
+    /// Where the drawings of this size are, from the top.
+    fn drawings(&self, size: f32) -> Vec<Rect> {
+        let (mut out, mut stack) = (Vec::new(), vec![self.ui.root]);
+        while let Some(id) = stack.pop() {
+            let n = &self.ui.nodes[id];
+            if n.visible {
+                if matches!(n.kind, Kind::Paint(_)) && (n.rect.w - size).abs() < 0.1 && (n.rect.h - size).abs() < 0.1 {
+                    out.push(n.rect);
+                }
+                stack.extend(n.children.iter().rev());
+            }
+        }
+        out
+    }
     fn sees(&self, words: &str) -> bool {
         self.read().iter().any(|t| t.0.contains(words))
     }
@@ -250,6 +265,86 @@ fn steps_fold_out_and_a_question_says_where_to_answer_it() {
     assert!(h.sees("Read a.rs"));
     h.picture("4-question");
     assert!(h.sees("Shall guests") && h.sees("No") && h.sees("Answer it on the PC"));
+}
+
+#[test]
+fn a_thought_is_one_line_until_it_is_tapped_and_folds_again() {
+    let mut h = Hand::full();
+    h.tap("Lamp timetable");
+    h.app.asks();
+    let thought = format!("**Where** do the hours come from? The guide may keep its own copy.\n{}The front page reads them from a file.", "One more place to look at.\n".repeat(60));
+    let items = json!([
+        {"who": "you", "text": "Put this year's in."},
+        {"who": "thought", "thought": thought},
+        {"who": "thought", "thought": "  "},
+        {"who": "agent", "text": "It had its own copy."},
+    ]);
+    let ask = json!({"id": "q1", "kind": "permission", "wants": "run a command", "detail": "cargo test", "whole": true, "questions": []});
+    let page = |v: &mut Value| (v["items"], v["ask"]) = (items.clone(), ask.clone());
+    open_page(&mut h, page);
+    h.picture("o-thought");
+    let folded = "Thought · Where do the hours come from? The guide…";
+    assert!(h.sees(folded) && h.sees("It had its own copy.") && !h.sees("The front page reads"));
+    assert_eq!(h.read().iter().filter(|t| t.0.starts_with("Thought")).count(), 1, "one without words is no line");
+    let line = h.ui.nodes.iter().find(|n| n.text() == folded).and_then(|n| n.parent).expect("its line");
+    assert!(h.ui.nodes[line].rect.h >= 44.0, "room for a finger");
+    let was = h.find(folded);
+    read_it();
+    h.tap(folded);
+    h.picture("p-thought-open");
+    assert!(h.sees("The front page reads them from a file.") && !h.sees(folded));
+    let now = h.find("Thought");
+    assert!((now.1 - was.1).abs() < 1.0, "its line stays under the finger, at the end of the page too: {was:?} {now:?}");
+    // News leaves it open.
+    let more = json!({"may_act": true, "fresh": false, "next": 990, "ask": ask, "items": [{"who": "agent", "text": "Now it reads the file."}]});
+    h.hear(vec![Said::Page(0, more)]);
+    assert!(h.sees("The front page reads") && (h.find("Thought").1 - was.1).abs() < 1.0);
+    h.tap("Thought");
+    assert!(h.sees(folded) && !h.sees("The front page reads") && h.sees("Now it reads the file."));
+    // The request was read before the thought was opened: folding it does not make the person wait again.
+    h.tap("Allow");
+    assert_eq!(act(&mut h).2["ask"], "q1");
+    // Opened anew, a conversation has all its thoughts folded.
+    h.tap(folded);
+    back(&mut h);
+    h.tap("Lamp timetable");
+    open_page(&mut h, page);
+    assert!(h.sees(folded) && !h.sees("The front page reads"));
+    h.tap("Allow");
+    assert!(!h.app.asks().iter().any(|a| matches!(a, Ask::Act { .. })), "it just came");
+}
+
+#[test]
+fn a_project_has_its_tile_in_the_list_and_where_projects_are_mixed() {
+    let named = |h: &Hand, name: &str| h.read().iter().filter(|t| t.0 == name).count();
+    let mut h = Hand::full();
+    assert_eq!((named(&h, "tidepool-shop"), named(&h, "lighthouse"), h.drawings(18.0).len()), (2, 1, 3), "each row says whose it is");
+    h.tap("Sessions");
+    assert_eq!(h.drawings(18.0).len(), 6);
+    let mut one = sessions();
+    one["sessions"].as_array_mut().unwrap().retain(|s| s["project"] == "lighthouse");
+    h.hear(vec![Said::Sessions(one)]);
+    assert!(h.sees("Lamp timetable") && h.drawings(18.0).is_empty(), "all of one project need no tile");
+    h.tap("Projects");
+    let mut v = projects();
+    v["projects"].as_array_mut().unwrap().push(json!({"name": "hearth", "default_branch": "main", "main_dirty": 0, "worktrees": []}));
+    h.hear(vec![Said::Projects(Ok(v))]);
+    h.picture("q-project-tiles");
+    let tiles = h.drawings(26.0);
+    assert_eq!(tiles.len(), 2);
+    for (tile, name) in tiles.iter().zip(["harbour", "hearth"]) {
+        let (x, y) = h.find(name);
+        assert!(tile.right() < x && tile.y < y && y < tile.bottom(), "beside {name}: {tile:?} {x} {y}");
+    }
+    // Above the letters: the tone of the one, and the charcoal of Hearth's own mark.
+    let (_, picture) = hyperpane::skia::render_offscreen(&mut h.ui, 412, 892, 1.0);
+    for (tile, want) in tiles.iter().zip([[0x36, 0x29, 0x2D], [0x21, 0x1C, 0x19]]) {
+        let at = ((tile.y + 2.5) as usize * 412 + (tile.x + 13.0) as usize) * 4;
+        let seen = &picture.data()[at..at + 3];
+        assert!(seen.iter().zip(want).all(|(a, b): (&u8, i32)| (*a as i32 - b).abs() < 8), "{seen:x?} {want:x?}");
+    }
+    h.tap("harbour");
+    assert!(h.app.asks().iter().any(|a| matches!(a, Ask::ProjectDiff { project, .. } if project == "harbour")), "its row is tapped as before");
 }
 
 #[test]

@@ -18,6 +18,8 @@ pub struct Session {
     /// Its turn is over: it is not only quiet in the middle of one. An older PC does not say.
     pub ended: bool,
     pub last: i64,
+    /// It stands among sessions of other projects, so its row shows whose it is.
+    pub mixed: bool,
 }
 
 impl Session {
@@ -80,6 +82,8 @@ pub enum Who {
     You,
     Agent,
     Tool,
+    /// What the agent thought before it answered or acted: never its answer.
+    Thought,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -338,6 +342,7 @@ pub fn sessions(v: &Value) -> Vec<Session> {
         doing: some_text(s, "doing"),
         ended: s["ended"].as_bool().unwrap_or(false),
         last: s["last_activity"].as_str().and_then(seconds).unwrap_or(0),
+        mixed: false,
     });
     all.sort_by_key(|s| (!s.needs_you, !s.works(), -s.last));
     all
@@ -422,14 +427,7 @@ pub fn page(v: &Value) -> Page {
         provider: text(v, "provider"),
         doing: some_text(v, "doing"),
         questions: list(v, "questions", MOST_OPTIONS, |q| Question { text: text(q, "text"), options: list(q, "options", MOST_OPTIONS, |o| cut(o.as_str().unwrap_or_default()).to_string()) }),
-        items: list(v, "items", 5 * MOST_IN_A_LIST, |i| Item {
-            who: match i["who"].as_str() {
-                Some("you") => Who::You,
-                Some("tool") => Who::Tool,
-                _ => Who::Agent,
-            },
-            text: text(i, "text"),
-        }),
+        items: list(v, "items", 5 * MOST_IN_A_LIST, item).into_iter().flatten().collect(),
         next: v["next"].as_u64(),
         more: v["more"] == true,
         older: v["older"] == true,
@@ -439,6 +437,20 @@ pub fn page(v: &Value) -> Page {
         runs_here: v["runs_here"] == true,
         want: v["ask"].is_object().then(|| want(&v["ask"])),
     }
+}
+
+/// `None` for a thought without words, and for what a newer PC sends and this app does not know: it is nobody's answer.
+fn item(i: &Value) -> Option<Item> {
+    let (who, words) = match i["who"].as_str()? {
+        "you" => (Who::You, "text"),
+        "agent" => (Who::Agent, "text"),
+        "tool" => (Who::Tool, "text"),
+        // Not in `text`: an app from before thoughts would show it as the agent's answer.
+        "thought" => (Who::Thought, "thought"),
+        _ => return None,
+    };
+    let text = text(i, words);
+    (who != Who::Thought || !text.trim().is_empty()).then_some(Item { who, text })
 }
 
 fn want(v: &Value) -> Want {
@@ -693,6 +705,23 @@ pub fn provider_name(id: &str) -> &str {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_thought_is_read_as_one_and_an_empty_or_unknown_item_is_left_out() {
+        let v = json!({"items": [
+            {"who": "you", "text": "Go on"},
+            {"who": "thought", "thought": "First the hours."},
+            {"who": "thought", "thought": " \n "},
+            {"who": "thought"},
+            {"who": "tool", "text": "Read a.rs"},
+            {"who": "dream", "text": "of a newer PC"},
+            {"text": "of nobody"},
+            7,
+            {"who": "agent", "text": "Done."},
+        ]});
+        let of = |who, text: &str| Item { who, text: text.into() };
+        assert_eq!(page(&v).items, [of(Who::You, "Go on"), of(Who::Thought, "First the hours."), of(Who::Tool, "Read a.rs"), of(Who::Agent, "Done.")]);
+    }
 
     #[test]
     fn projects_are_read_and_what_is_missing_is_left_out() {

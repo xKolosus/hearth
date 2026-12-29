@@ -40,6 +40,10 @@ pub trait GatewaySource: Send + Sync {
     fn sessions(&self) -> Value;
     /// One conversation from a cursor on. `None` when there is none or it is not for the phone.
     fn session(&self, id: &str, after: Option<u64>) -> Option<Value>;
+    /// Like [`GatewaySource::session`], including redacted `"thought"` items only when the caller asks (`?thoughts=1`).
+    fn session_with_thoughts(&self, id: &str, after: Option<u64>, _thoughts: bool) -> Option<Value> {
+        self.session(id, after)
+    }
     fn anvil(&self) -> Value;
     fn usage(&self) -> Value;
     fn stamps(&self) -> Stamps;
@@ -338,8 +342,9 @@ impl Gateway {
             Some(Ok(n)) => Some(n),
             Some(Err(_)) => return error(400, "after is not a cursor"),
         };
+        let thoughts = req.query("thoughts").as_deref() == Some("1");
         let id = req.query("id").filter(|id| !id.is_empty() && id.len() <= MAX_ID);
-        id.and_then(|id| self.source.session(&id, after)).map_or_else(not_found, |mut v| {
+        id.and_then(|id| self.source.session_with_thoughts(&id, after, thoughts)).map_or_else(not_found, |mut v| {
             // What this phone may do with it; the PC can change that at any time.
             v["may_act"] = json!(may_act(caller, req));
             (200, v)

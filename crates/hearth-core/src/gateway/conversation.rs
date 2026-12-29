@@ -9,7 +9,7 @@ use crate::model::Provider;
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// Items in a first answer.
+/// Items in a first answer. Its thoughts are counted apart: they take no room from what was said and done.
 pub const NEWEST: usize = 40;
 /// Messages read in one answer to a cursor.
 const NEWER: usize = 100;
@@ -32,27 +32,30 @@ pub struct Page {
     pub fresh: bool,
 }
 
-/// The items after `after`, or the newest ones without it.
-pub fn read(path: &Path, provider: Provider, after: Option<u64>) -> Result<Page, String> {
+/// The items after `after`, or the newest ones without it. `thoughts`: include redacted thinking items (only when asked).
+pub fn read(path: &Path, provider: Provider, after: Option<u64>, thoughts: bool) -> Result<Page, String> {
     let page = Transcript::open(path, provider).and_then(|mut t| match after {
-        Some(at) if at <= t.end => newer(&mut t, at),
-        _ => newest(&mut t),
+        Some(at) if at <= t.end => newer(&mut t, at, thoughts),
+        _ => newest(&mut t, thoughts),
     });
     page.map_err(|e| format!("read {}: {e}", path.display()))
 }
 
 /// The newest items: as many as an answer holds, or as were found in [`MAX_BACK`] of the transcript.
-fn newest(t: &mut Transcript) -> std::io::Result<Page> {
+fn newest(t: &mut Transcript, thoughts: bool) -> std::io::Result<Page> {
     let mut kept: Vec<Value> = Vec::new();
     let (mut before, mut read, mut bytes, mut full) = (t.end, 0, 0, false);
+    let mut count = [0; 2];
     while before > 0 && read < MAX_BACK && !full {
         let part = t.before(before, &mut read)?;
-        for item in part.messages.iter().rev().filter_map(item) {
+        for item in part.messages.iter().rev().filter_map(|m| item(m, thoughts)) {
             let size = item.to_string().len();
-            if kept.len() == NEWEST || bytes + size > MAX_ITEMS_BYTES {
+            let of_its_kind = &mut count[usize::from(item["who"] == THOUGHT)];
+            if *of_its_kind == NEWEST || bytes + size > MAX_ITEMS_BYTES {
                 full = true;
                 break;
             }
+            *of_its_kind += 1;
             bytes += size;
             kept.push(item);
         }
@@ -62,13 +65,13 @@ fn newest(t: &mut Transcript) -> std::io::Result<Page> {
     Ok(Page { items: kept, next: t.end, more: false, older: full || before > 0, fresh: true })
 }
 
-fn newer(t: &mut Transcript, after: u64) -> std::io::Result<Page> {
+fn newer(t: &mut Transcript, after: u64, thoughts: bool) -> std::io::Result<Page> {
     let part = t.after(after, NEWER)?;
     let mut page = Page { next: part.at, ..Page::default() };
     let mut bytes = 0;
     // One line can hold several messages: a line goes out whole or waits for the next request.
     for line in part.messages.chunk_by(|a, b| a.byte_start == b.byte_start) {
-        let items: Vec<Value> = line.iter().filter_map(item).collect();
+        let items: Vec<Value> = line.iter().filter_map(|m| item(m, thoughts)).collect();
         let size: usize = items.iter().map(|i| i.to_string().len()).sum();
         if bytes + size > MAX_ITEMS_BYTES {
             if page.items.is_empty() {
@@ -102,8 +105,12 @@ fn what_fits(items: Vec<Value>) -> Vec<Value> {
     kept
 }
 
-/// `None` for what the phone does not show: the agent's thinking, and notes of a program.
-fn item(m: &HistoryMessage) -> Option<Value> {
+/// Who an item with the agent's thinking is of, and the field its words are in. They are not in `text`: an older phone, or
+/// an older Hearth that watches this PC, takes a `who` it does not know for the agent and would show them as its answer.
+const THOUGHT: &str = "thought";
+
+/// `None` for what the phone does not show: notes of a program, thinking when not asked for, and a thought without words.
+fn item(m: &HistoryMessage, thoughts: bool) -> Option<Value> {
     let notice = (m.role == "user").then(|| crate::harness_notice(&m.text)).flatten();
     let who = match m.role.as_str() {
         // The agent's own program says that a task ended: a step of the work, not the person's words.
@@ -111,10 +118,15 @@ fn item(m: &HistoryMessage) -> Option<Value> {
         "user" => "you",
         "assistant" => "agent",
         "tool" => "tool",
+        "thinking" if thoughts => THOUGHT,
         _ => return None,
     };
     let (text, cut) = shown(notice.as_deref().unwrap_or(&m.text), MAX_ITEM_CHARS);
-    let mut v = json!({"at": m.timestamp.map(|t| t.to_rfc3339()), "who": who, "text": text});
+    if who == THOUGHT && text.trim().is_empty() {
+        return None;
+    }
+    let mut v = json!({"at": m.timestamp.map(|t| t.to_rfc3339()), "who": who});
+    v[if who == THOUGHT { THOUGHT } else { "text" }] = json!(text);
     if cut {
         v["cut"] = json!(true);
     }
@@ -211,7 +223,7 @@ mod tests {
     }
 
     fn get(path: &Path, after: Option<u64>) -> Page {
-        read(path, Provider::Anthropic, after).unwrap()
+        read(path, Provider::Anthropic, after, true).unwrap()
     }
 
     #[test]
@@ -354,18 +366,54 @@ mod tests {
         assert_eq!(texts(&again), ["anew"]);
         file(&tmp, &[]);
         assert_eq!(get(&path, None).next, 0);
-        assert!(read(&tmp.path().join("gone.jsonl"), Provider::Anthropic, None).is_err());
+        assert!(read(&tmp.path().join("gone.jsonl"), Provider::Anthropic, None, false).is_err());
     }
 
     #[test]
-    fn thinking_stays_on_the_pc_and_tools_are_named() {
+    fn a_thought_is_told_apart_from_an_answer_and_tools_are_named() {
         let tmp = TempDir::new().unwrap();
         let content = json!([{"type": "thinking", "thinking": "hmm"}, {"type": "tool_use", "name": "Bash", "input": {"command": "cargo test"}}]);
         let path = file(&tmp, &[json!({"type": "assistant", "message": {"role": "assistant", "content": content}}).to_string() + "\n"]);
+        // Without opting in, older clients and watching PCs see only the tool step.
+        let without = [json!({"at": null, "who": "tool", "text": "Bash · cargo test"})];
+        assert_eq!(read(&path, Provider::Anthropic, None, false).unwrap().items, without);
+        assert_eq!(read(&path, Provider::Anthropic, Some(0), false).unwrap().items, without);
+        // No `text` in the thought: an older phone would show that as the agent's answer.
+        let want = [json!({"at": null, "who": "thought", "thought": "hmm"}), json!({"at": null, "who": "tool", "text": "Bash · cargo test"})];
+        assert_eq!(get(&path, None).items, want);
+        assert_eq!(get(&path, Some(0)).items, want, "after a cursor too");
+    }
+
+    fn thinks(text: &str) -> String {
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": text}]}}).to_string() + "\n"
+    }
+
+    #[test]
+    fn a_thought_has_its_secrets_hidden_and_its_length_bounded() {
+        let tmp = TempDir::new().unwrap();
+        let key = format!("sk-{}", "Ab3dEf6hIj9kLm2nOp5qRs8t");
+        let long = format!("{} {key} end", "y".repeat(MAX_ITEM_CHARS - 10));
+        let path = file(&tmp, &[thinks(&format!("The key is {key}, so\u{202E} I use it.")), thinks(" \n\t "), thinks(&long)]);
         let page = get(&path, None);
-        assert_eq!(texts(&page), ["Bash · cargo test"]);
-        assert_eq!(page.items[0]["who"], "tool");
-        assert_eq!(page.items[0]["at"], Value::Null);
+        assert_eq!(page.items.len(), 2, "one without words is left out");
+        assert!(!Value::from(page.items.clone()).to_string().contains("Ab3d"));
+        assert_eq!(page.items[0]["thought"], "The key is [hidden], so\u{FFFD} I use it.");
+        assert!(page.items[0]["cut"].is_null() && page.items[1]["cut"] == true);
+        assert_eq!(page.items[1]["thought"].as_str().unwrap().chars().count(), MAX_ITEM_CHARS + 1);
+    }
+
+    #[test]
+    fn thoughts_take_no_room_from_what_was_said_and_have_a_limit_of_their_own() {
+        let tmp = TempDir::new().unwrap();
+        let count = |p: &Page, who: &str| p.items.iter().filter(|i| i["who"] == who).count();
+        let pairs = |n: usize| (0..n).flat_map(|i| [thinks("so"), line("assistant", &format!("m{i}"))]).collect::<Vec<_>>();
+        let page = get(&file(&tmp, &pairs(60)), None);
+        assert_eq!((count(&page, "agent"), count(&page, "thought"), page.older), (NEWEST, NEWEST, true));
+        let page = get(&file(&tmp, &vec![thinks("so"); 100]), None);
+        assert_eq!((page.items.len(), page.older), (NEWEST, true));
+        // Long ones do not make an answer longer than any other.
+        let page = get(&file(&tmp, &vec![thinks(&"\"é".repeat(9_000)); 60]), None);
+        assert!(page.older && Value::from(page.items).to_string().len() < 200 * 1024);
     }
 
     #[test]

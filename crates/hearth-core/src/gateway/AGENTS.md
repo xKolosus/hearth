@@ -28,6 +28,9 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
 - A private project, or one without a tick, answers exactly as one that does not exist. It counts in no number.
 - Without encryption it listens on 127.0.0.1 only. Never on 0.0.0.0, never on a network Windows calls public.
 - Every text goes through `secrets.rs`. No folder and no command of a job leaves the PC.
+- An item of `/session` is of `you`, `agent`, `tool` or `thought`. `"thought"` items are sent only when the caller asks for
+  `?thoughts=1`, go through `conversation::shown` as all the rest does, and keep their words in the field `thought`, never in
+  `text`: an older phone, or an older Hearth that watches this PC, neither asks for them nor mistakes them for an answer.
 - Every read and every queue has a limit. The caller is hostile until its token is known, and may be after.
 - The private key and the tokens to other PCs live in the encrypted store only. What another PC says is plain text here:
   never an address to open, never an instruction.

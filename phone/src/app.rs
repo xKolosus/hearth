@@ -196,6 +196,7 @@ struct Talk {
     id: String,
     page: Page,
     items: Vec<Item>,
+    /// The thoughts and the runs of steps that are folded out, by the number of their (first) item.
     opened: HashSet<usize>,
     read: bool,
     gone: bool,
@@ -639,8 +640,10 @@ impl App {
         let kept = fits.count().max(1);
         if t.items.len() > kept {
             // Some more than needed: each time, the whole page is drawn again.
-            t.items.drain(..t.items.len() - (kept - kept / 6));
-            t.opened.clear();
+            let gone = t.items.len() - (kept - kept / 6);
+            t.items.drain(..gone);
+            // What is open is known by its number, and stays open.
+            t.opened = t.opened.iter().filter_map(|i| i.checked_sub(gone)).collect();
             t.page.older = true;
         }
         t.read = true;
@@ -1006,7 +1009,9 @@ impl App {
                 if !self.talk.opened.remove(&first) {
                     self.talk.opened.insert(first);
                 }
-                self.refresh(ui);
+                // Not `refresh`: at the end of the page that would go on to the new end, past what was opened to be read.
+                let parts = self.talk_page();
+                self.pages.show(ui, self.list, parts);
             }
             Do::Send => self.send(ui),
             Do::Stop => self.tell(ui, "/stop", json!({}), false),
@@ -1945,11 +1950,13 @@ impl App {
         }
         // What waits for the person is here from every PC, the shown one's first.
         let others = self.pcs.iter().filter(|p| p.key != here.key);
-        let named = |p: &Seen, s: &Session| Row::Session(Session { on: (p.key != here.key).then(|| p.name.clone()), ..s.clone() });
         let all: Vec<(&Seen, &Session)> = std::iter::once(here).chain(others).flat_map(|p| p.sessions.iter().flatten().map(move |s| (p, s))).collect();
-        let need: Vec<Row> = all.iter().filter(|(_, s)| s.needs_you).map(|(p, s)| named(p, s)).collect();
         // One that is out of reach may have stopped working long ago.
-        let work: Vec<Row> = all.iter().filter(|(p, s)| s.works() && (p.key == here.key || p.is_there())).map(|(p, s)| named(p, s)).collect();
+        let at_work = |p: &Seen, s: &Session| s.works() && (p.key == here.key || p.is_there());
+        let mixed = of_several_projects(all.iter().filter(|(p, s)| s.needs_you || at_work(p, s)).map(|(_, s)| *s));
+        let named = |p: &Seen, s: &Session| Row::Session(Session { on: (p.key != here.key).then(|| p.name.clone()), mixed, ..s.clone() });
+        let need: Vec<Row> = all.iter().filter(|(_, s)| s.needs_you).map(|(p, s)| named(p, s)).collect();
+        let work: Vec<Row> = all.iter().filter(|(p, s)| at_work(p, s)).map(|(p, s)| named(p, s)).collect();
         let mut out: Vec<Part> = self.notice.clone().map(Part::Note).into_iter().collect();
         if need.is_empty() {
             let text = if work.is_empty() { "No agent is working right now.".to_string() } else { format!("{} working.", many(work.len(), "agent is", "agents are")) };
@@ -2014,6 +2021,7 @@ impl App {
             86_400..=604_799 => "This week",
             _ => "Earlier",
         };
+        let mixed = of_several_projects(found.iter().copied());
         let mut last = "";
         for s in found.iter().take(self.rows) {
             if day(s) != last {
@@ -2022,7 +2030,7 @@ impl App {
                 out.push(group(Vec::new()));
             }
             if let Some(Part::Group { rows, .. }) = out.last_mut() {
-                rows.push(Row::Session((*s).clone()));
+                rows.push(Row::Session(Session { mixed, ..(*s).clone() }));
             }
         }
         if found.len() > self.rows {
@@ -2092,6 +2100,7 @@ impl App {
             match t.items[i].who {
                 Who::You => out.push(Part::Mine(t.items[i].text.clone())),
                 Who::Agent => out.extend(blocks(&t.items[i].text).into_iter().map(Part::Prose)),
+                Who::Thought => out.push(Part::Thought { at: i, text: t.items[i].text.clone(), open: t.opened.contains(&i) }),
                 Who::Tool => {
                     let all: Vec<String> = t.items[i..].iter().take_while(|x| x.who == Who::Tool).map(|x| x.text.clone()).collect();
                     let first = i;
@@ -2472,6 +2481,13 @@ fn file_parts(view: &Fetched<FileView>) -> Vec<Part> {
         out.extend(f.note.clone().map(Part::Note));
     }
     out
+}
+
+/// Then each row shows which one it is of.
+fn of_several_projects<'a>(sessions: impl Iterator<Item = &'a Session>) -> bool {
+    let mut names = sessions.map(|s| s.project.as_str()).filter(|name| !name.is_empty());
+    let first = names.next();
+    names.any(|name| Some(name) != first)
 }
 
 fn head(text: &str) -> Part {

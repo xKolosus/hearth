@@ -1104,7 +1104,7 @@ fn follow_talk(shared: &Shared, pc: &Pc, round: u64) {
         let id = encoded(&id);
         let after = next.map_or_else(String::new, |n| format!("&after={n}"));
         let mut every = QUIET_TALK_EVERY;
-        match pc.get(&format!("/session?id={id}{after}")) {
+        match pc.get(&format!("/session?id={id}{after}&thoughts=1")) {
             Ok(Answer::Ok(v)) => {
                 let before = next;
                 next = v["next"].as_u64().or(next);

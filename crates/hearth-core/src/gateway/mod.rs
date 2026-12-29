@@ -200,7 +200,7 @@ mod addr_tests {
 /// Where the next request of a phone goes on in this transcript.
 #[cfg(test)]
 pub(crate) fn speed_page(path: &std::path::Path, after: Option<u64>) -> u64 {
-    conversation::read(path, crate::model::Provider::Anthropic, after).unwrap().next
+    conversation::read(path, crate::model::Provider::Anthropic, after, false).unwrap().next
 }
 
 /// What the program for phones does each second while one phone waits.
