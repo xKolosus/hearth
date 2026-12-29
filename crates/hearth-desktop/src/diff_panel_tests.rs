@@ -22,6 +22,7 @@ fn fake_git(job: Job) -> Answer {
                     Commit { sha: "c1".into(), subject: "turn 1".into() },
                 ],
             },
+            narrowed: false,
         })),
         Job::CommitFiles { .. } | Job::TurnFiles { .. } => Answer::CommitFiles(Ok(vec![FileChange {
             path: "src/a.rs".into(),
@@ -220,6 +221,84 @@ fn the_header_fits_in_the_narrowest_tab_with_both_buttons() {
     panel.open(&mut ui, target("D:/code/demo"));
     ui.layout();
     assert!(panel.is_large() && ui.nodes[widgets(&panel).all_files].rect.right() <= 1020.0);
+}
+
+/// A session of three days: its last day at first, a file and a turn more when all of it is asked for.
+fn git_of_days(job: Job) -> Answer {
+    let last_day = matches!(job, Job::Changes { full_session: false, .. });
+    let mut answer = fake_git(job);
+    if let Answer::Changes(Ok(loaded)) = &mut answer {
+        if last_day {
+            (loaded.base, loaded.narrowed) = ("the last 24 hours".into(), true);
+            loaded.changes.commits.pop();
+        } else {
+            loaded.changes.files.insert(0, FileChange { path: "docs/older.md".into(), added: Some(9), removed: Some(0) });
+        }
+    }
+    answer
+}
+
+/// Those changes in the narrowest tab.
+fn days_tab() -> (Ui, Id, DiffPanel) {
+    let mut ui = Ui::new(theme_for(&DARK));
+    ui.size = (1020.0, 640.0);
+    let root = ui.root;
+    let slot = ui.column(root, Style::new().size(360.0, 560.0));
+    let mut panel = DiffPanel::with_runner(DARK, git_of_days);
+    panel.open_beside(&mut ui, target("D:/code/demo"), slot);
+    settle(&mut ui, &mut panel);
+    ui.layout();
+    (ui, slot, panel)
+}
+
+#[test]
+fn the_full_session_is_one_press_away_and_keeps_the_chosen_file() {
+    let (mut ui, slot, mut panel) = days_tab();
+    let (full, list, subtitle) = {
+        let w = widgets(&panel);
+        (w.full_session, w.file_list, w.subtitle)
+    };
+    assert!(ui.nodes[full].visible);
+    assert_eq!(ui.name(full), Some("Show all changes since this session started"));
+    assert_eq!((panel.changed(), ui.nodes[subtitle].text()), (Some(2), "Changes in the last 24 hours"));
+    ui.select_row(list, Some(1));
+    assert!(panel.handle(&mut ui, UiEvent::Changed(list)));
+    settle(&mut ui, &mut panel);
+
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(full)));
+    assert!(panel.is_waiting() && !ui.nodes[full].visible);
+    assert_eq!((ui.nodes[subtitle].text(), panel.lines.borrow().len()), ("Reading the full session\u{2026}", 4));
+    settle(&mut ui, &mut panel);
+    assert_eq!((panel.changed(), ui.nodes[subtitle].text()), (Some(3), "Compared with main"));
+    assert_eq!(panel.chosen_path(), Some("logo.png".into()));
+    assert_eq!(ui.virtual_selected(list), Some(2));
+
+    // Reading again does not go back to the last day; another session starts with it.
+    panel.read_again(&mut ui);
+    settle(&mut ui, &mut panel);
+    assert!(panel.changed() == Some(3) && !ui.nodes[full].visible);
+    panel.open_beside(&mut ui, DiffTarget { session_id: "s-2".into(), ..target("D:/code/demo") }, slot);
+    settle(&mut ui, &mut panel);
+    assert!(panel.changed() == Some(2) && ui.nodes[full].visible);
+}
+
+#[test]
+fn the_full_session_button_fits_in_the_narrowest_tab_at_every_zoom() {
+    let (mut ui, slot, mut panel) = days_tab();
+    let mut pass = crate::zoom::ZoomPass::default();
+    for zoom in [0.8, 1.0, 1.5] {
+        crate::theme::set_zoom(zoom);
+        crate::zoom::apply_text_scale(&mut ui, 1.0);
+        pass.sync(&mut ui);
+        frame(&mut ui, &mut panel);
+        let (outer, w) = (ui.nodes[slot].rect, widgets(&panel));
+        let [filter, full, wrap] = [w.filter.unwrap(), w.full_session, w.wrap].map(|id| ui.nodes[id].rect);
+        assert!(filter.w > 150.0 * zoom, "the choice of turns keeps its room at {zoom}: {filter:?}");
+        assert!(full.w > 60.0 * zoom && wrap.w > 30.0 * zoom, "at {zoom}: {full:?} {wrap:?}");
+        assert!(filter.x >= outer.x && filter.right() <= full.x && full.right() <= wrap.x && wrap.right() <= outer.right(), "at {zoom}");
+    }
+    crate::theme::set_zoom(1.0);
+    crate::zoom::apply_text_scale(&mut ui, 1.0);
 }
 
 /// The changes showed keys and passwords that Files and the phone hide.

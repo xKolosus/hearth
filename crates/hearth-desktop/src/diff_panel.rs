@@ -119,6 +119,8 @@ struct Widgets {
     subtitle: Id,
     close: Id,
     filter_slot: Id,
+    /// There while only the session's last day is shown.
+    full_session: Id,
     wrap: Id,
     /// The filter drop-down, rebuilt when the commits change (a Choice keeps the options it was made with).
     filter: Option<Id>,
@@ -582,7 +584,7 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
-        let (all_files, large, wrap) = (w.all_files, w.large, w.wrap);
+        let (all_files, large, full_session, wrap) = (w.all_files, w.large, w.full_session, w.wrap);
         let (revert_act, revert_close) = (w.revert_act, w.revert_close);
         match self.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(id) if Some(id) == filter => {
@@ -611,6 +613,13 @@ impl DiffPanel {
                 } else {
                     self.close(ui);
                 }
+            }
+            UiEvent::Clicked(id) if id == full_session => {
+                let request = self.view.show_full();
+                if request.is_some() {
+                    self.read_at = Some(Instant::now());
+                }
+                self.start(ui, request);
             }
             UiEvent::Clicked(id) if id == wrap => {
                 self.wrap = !self.wrap;
@@ -741,6 +750,7 @@ impl DiffPanel {
         if let Some(filter) = w.filter {
             self.pickers.set_selected(ui, filter, self.view.filter());
         }
+        ui.set_visible(w.full_session, self.view.can_show_full());
 
         let (act, close) = self.revert.buttons();
         ui.set_text(w.revert_text, &self.revert.text());
@@ -920,6 +930,8 @@ fn build(
     let turn_word = ui.text(filter_row, Label::new("Turn", f.sans_med, TEXT_UI, p.muted), Style::new());
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
     let wrap_style = Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control);
+    let full_session = ui.button(filter_row, ghost_btn("Full session", f.sans_med, TEXT_UI, p.body, p), wrap_style.clone());
+    ui.set_name(full_session, "Show all changes since this session started");
     let wrap = wrap_button(ui, filter_row, TEXT_UI, wrap_style, wrap, p);
     divider(ui, content, p);
 
@@ -1020,12 +1032,13 @@ fn build(
     );
     ui.set_name(send_review, "Send diff review back to the session");
 
+    ui.set_visible(full_session, false);
     ui.set_visible(notice, false);
     ui.set_visible(revert_bar, false);
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root, content, title, all_files, large, files_line, turn_word, subtitle, close, filter_slot, wrap, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
+        root, content, title, all_files, large, files_line, turn_word, subtitle, close, filter_slot, full_session, wrap, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
         revert_bar, revert_text, revert_act, revert_close,
     }

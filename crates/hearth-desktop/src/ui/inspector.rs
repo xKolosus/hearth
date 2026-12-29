@@ -4,6 +4,15 @@ use super::*;
 /// One rule for a session's last turn and active time, for the Inspector.
 pub(super) use hearth_core::session_times;
 
+/// The thinking tokens of the breakdown, with their dot. Most assistants do not count them apart, and "Think 0" said that
+/// there was no thinking: without any there is no such line.
+pub(super) fn show_thinking(ui: &mut Ui, label: Id, thinking: u64) {
+    ui.set_text(label, &format!("Think {}", format_tokens(thinking)));
+    if let Some(line) = ui.nodes[label].parent {
+        ui.set_visible(line, thinking > 0);
+    }
+}
+
 impl RelayUiState {
     pub fn refresh_aux_pane(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let p = self.palette;
@@ -95,10 +104,7 @@ impl RelayUiState {
             );
             ui.set_text(ids.aux_tok_in, &format!("In {}", format_tokens(sel.tokens.input)));
             ui.set_text(ids.aux_tok_out, &format!("Out {}", format_tokens(sel.tokens.output)));
-            ui.set_text(
-                ids.aux_tok_think,
-                &format!("Think {}", format_tokens(sel.tokens.thinking)),
-            );
+            show_thinking(ui, ids.aux_tok_think, sel.tokens.thinking);
             ui.set_text(
                 ids.aux_tok_cache,
                 &format!(
@@ -135,7 +141,7 @@ impl RelayUiState {
             ui.set_text(ids.aux_tokens_total, "0 tok");
             ui.set_text(ids.aux_tok_in, "In 0");
             ui.set_text(ids.aux_tok_out, "Out 0");
-            ui.set_text(ids.aux_tok_think, "Think 0");
+            show_thinking(ui, ids.aux_tok_think, 0);
             ui.set_text(ids.aux_tok_cache, "Cache 0");
         }
 
@@ -518,4 +524,38 @@ pub(super) fn aux_artifacts_summary(n_images: usize, n_files: usize) -> String {
 /// A file kind's tag: neutral, as provider and ember hues are kept for marks and the primary action.
 fn aux_badge_colors(_badge: &str, p: &Palette) -> (Color, Color) {
     (p.body, p.surface_alt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_fixtures::*;
+    use super::*;
+
+    #[test]
+    fn thinking_is_shown_only_when_it_was_counted() {
+        let png = std::env::temp_dir().join("hearth_desktop_test_thinking.png");
+        let (mut ui, mut ids, mut state) = build(sample_snapshot(png));
+        ui.size = (1420.0, 860.0);
+        let line = ui.nodes[ids.aux_tok_think].parent.unwrap();
+        let session = |state: &RelayUiState, counted: bool| {
+            let all = &state.snapshot.all_sessions;
+            all.iter().find(|s| (s.tokens.thinking > 0) == counted).unwrap().id.clone()
+        };
+        let (with, without) = (session(&state, true), session(&state, false));
+
+        state.select_session(&mut ui, &mut ids, with.clone());
+        assert!(ui.nodes[line].visible);
+        assert_eq!(ui.nodes[ids.aux_tok_think].text(), "Think 4.5k");
+        state.select_session(&mut ui, &mut ids, without);
+        assert!(!ui.nodes[line].visible, "its dot goes too");
+        ui.layout();
+        let cache = ui.nodes[ids.aux_tok_cache].rect;
+        assert!(cache.w > 0.0 && cache.x < ui.nodes[ids.aux_tok_out].rect.x, "Cache takes its place, under In: {cache:?}");
+
+        state.select_session(&mut ui, &mut ids, with);
+        assert!(ui.nodes[line].visible, "and it comes back");
+        state.selected_session_id = None;
+        state.refresh_aux_pane(&mut ui, &mut ids);
+        assert!(!ui.nodes[line].visible, "no session is chosen");
+    }
 }

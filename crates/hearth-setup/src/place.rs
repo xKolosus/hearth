@@ -6,7 +6,7 @@ use crate::win;
 use hearth_core::config::resolve_binary;
 use hearth_core::HearthPaths;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Claude Code and agy answer in a second or two; one that hangs must not hold the installer.
@@ -93,13 +93,13 @@ impl Outside for System {
     }
 
     fn start(&self, program: &Path, args: &[&str]) -> Result<(), String> {
-        command(program, args).spawn().map(drop).map_err(|e| format!("Could not start {}: {e}", program.display()))
+        leave_running(command(program, args)).map(drop).map_err(|e| format!("Could not start {}: {e}", program.display()))
     }
 
     /// Windows lets a new window come to the front only while the one that started it is there: closed too soon, whatever
     /// lay behind it came forward instead, and covered Hearth.
     fn show(&self, program: &Path) -> Result<(), String> {
-        let mut child = command(program, &[]).spawn().map_err(|e| format!("Could not start {}: {e}", program.display()))?;
+        let mut child = leave_running(command(program, &[])).map_err(|e| format!("Could not start {}: {e}", program.display()))?;
         win::let_come_forward(child.id());
         let deadline = Instant::now() + SHOWN_WITHIN;
         while Instant::now() < deadline && !crate::running::has_window(child.id()) && matches!(child.try_wait(), Ok(None)) {
@@ -122,6 +122,40 @@ fn command(program: &Path, args: &[&str]) -> Command {
     cmd.stdout(Stdio::null()).stderr(Stdio::null());
     cmd
 }
+
+/// Starts one that outlives the installer, as far apart from it as Windows allows: whoever waits for the installer and all
+/// it started, or ends them together, should not wait for `hearth serve` or end it.
+fn leave_running(mut cmd: Command) -> std::io::Result<Child> {
+    // Nowhere to write is not enough: a pipe the installer was given would still go to its children.
+    hearth_core::os::keep_handles_from_children();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        apart(|flags| cmd.creation_flags(flags).spawn())
+    }
+    #[cfg(not(windows))]
+    {
+        cmd.spawn()
+    }
+}
+
+/// Calls `spawn` with the flags for a program of its own: no console window, no Ctrl+C from here, and out of the installer's
+/// job. A job may forbid that last one, and the program then starts inside it: PowerShell's `Start-Process -Wait` makes such
+/// a job, and still waits for all that is in it.
+#[cfg(windows)]
+fn apart<T>(mut spawn: impl FnMut(u32) -> std::io::Result<T>) -> std::io::Result<T> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    match spawn(OWN_GROUP | CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => spawn(OWN_GROUP),
+        done => done,
+    }
+}
+
+/// `CREATE_NO_WINDOW` and `CREATE_NEW_PROCESS_GROUP`.
+#[cfg(windows)]
+const OWN_GROUP: u32 = 0x0800_0000 | 0x0000_0200;
+#[cfg(windows)]
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 fn hidden(program: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(program);
@@ -238,6 +272,28 @@ pub mod tests {
         fn drop(&mut self) {
             registry::delete_tree(&self.root).unwrap();
         }
+    }
+
+    /// What `apart` asks for when Windows answers each try with `answers`, and what comes of it.
+    #[cfg(windows)]
+    fn tries(answers: &[Result<(), i32>]) -> (Vec<u32>, Result<(), Option<i32>>) {
+        let mut asked = Vec::new();
+        let done = apart(|flags| {
+            asked.push(flags);
+            answers[asked.len() - 1].map_err(std::io::Error::from_raw_os_error)
+        });
+        (asked, done.map_err(|e| e.raw_os_error()))
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn what_stays_leaves_the_installers_job_or_starts_inside_one_that_forbids_it() {
+        const OUT_OF_THE_JOB: u32 = 0x0900_0200;
+        const INSIDE: u32 = 0x0800_0200;
+        assert_eq!(tries(&[Ok(())]), (vec![OUT_OF_THE_JOB], Ok(())));
+        assert_eq!(tries(&[Err(5), Ok(())]), (vec![OUT_OF_THE_JOB, INSIDE], Ok(())));
+        assert_eq!(tries(&[Err(5), Err(5)]), (vec![OUT_OF_THE_JOB, INSIDE], Err(Some(5))), "what the second try says is told");
+        assert_eq!(tries(&[Err(2)]), (vec![OUT_OF_THE_JOB], Err(Some(2))), "a program that is not there is not tried again");
     }
 
     #[test]

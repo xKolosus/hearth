@@ -9,6 +9,7 @@ use hearth_core::git::{Commit, FileChange, SessionChanges};
 use std::path::{Path, PathBuf};
 
 const ALL_LABEL: &str = "All changes";
+const READING_FULL: &str = "Reading the full session\u{2026}";
 /// What stands in place of a patch that is not shown.
 pub const HIDDEN: &str = "Hidden because this file may hold secrets.";
 /// Enough of a sha to tell commits apart, for a commit with no subject.
@@ -122,6 +123,8 @@ pub struct DiffView {
     on_turn: bool,
     /// The changes are being read again while shown: what is on screen stays until there is something newer.
     again: bool,
+    /// All of the session was asked for, not only its last day.
+    full_session: bool,
     /// The last request's number, and the one whose answer is awaited.
     seq: u64,
     waiting: Option<u64>,
@@ -143,6 +146,7 @@ impl Default for DiffView {
             turn: None,
             on_turn: false,
             again: false,
+            full_session: false,
             seq: 0,
             waiting: None,
         }
@@ -189,11 +193,13 @@ impl DiffView {
     /// Opens on `target` and reads its changes afresh.
     pub fn open(&mut self, mut target: DiffTarget) -> Request {
         target.checkout = hearth_core::git::top_of(&target.checkout);
+        // Asked for once, all of a session stays shown until another one is.
+        let full_session = self.full_session && self.session() == Some(target.session_id.as_str());
         // The sequence carries on, so an answer meant for an earlier opening is never taken.
-        *self = DiffView { seq: self.seq, ..DiffView::default() };
+        *self = DiffView { seq: self.seq, full_session, ..DiffView::default() };
         let (checkout, begun) = (target.checkout.clone(), target.begun);
         self.target = Some(target);
-        self.request(Job::Changes { checkout, begun })
+        self.request(Job::Changes { checkout, begun, full_session })
     }
 
     /// Opens on the file at `path` once the changes are read.
@@ -225,7 +231,25 @@ impl DiffView {
         self.keep_file = self.chosen_path();
         self.again = matches!(self.files, Files::Ready(_)) && !matches!(self.patch, Patch::Loading);
         let (checkout, begun) = (self.checkout()?, self.target.as_ref()?.begun);
-        Some(self.request(Job::Changes { checkout, begun }))
+        Some(self.request(Job::Changes { checkout, begun, full_session: self.full_session }))
+    }
+
+    /// Whether only the session's last day is shown and all of it can be asked for.
+    pub fn can_show_full(&self) -> bool {
+        self.narrowed() && !self.full_session
+    }
+
+    /// Reads all of the session, not only its last day. The chosen commit and file stay chosen.
+    pub fn show_full(&mut self) -> Option<Request> {
+        if !self.can_show_full() {
+            return None;
+        }
+        self.full_session = true;
+        self.reload()
+    }
+
+    fn narrowed(&self) -> bool {
+        matches!(&self.listing, Listing::Ready(loaded) if loaded.narrowed)
     }
 
     /// Reads the shown changes again: Hearth itself changed a file.
@@ -276,6 +300,7 @@ impl DiffView {
             (Answer::Changes(Err(Problem::NoBase)), Some(turn)) => Answer::Changes(Ok(Loaded {
                 base: "the start of this answer".into(),
                 changes: SessionChanges { fork_point: turn.before.clone(), files: Vec::new(), commits: Vec::new() },
+                narrowed: false,
             })),
             (answer, _) => answer,
         };
@@ -304,7 +329,9 @@ impl DiffView {
                     return None;
                 }
                 let next = self.load_filter();
-                self.again = false;
+                if !matches!(&next, Some(Request { job: Job::Changes { .. }, .. })) {
+                    self.again = false;
+                }
                 next
             }
             Answer::CommitFiles(Ok(files)) => self.files_arrived(files),
@@ -354,6 +381,8 @@ impl DiffView {
     pub fn subtitle(&self) -> String {
         let Some(target) = &self.target else { return String::new() };
         match &self.listing {
+            Listing::Ready(_) if self.reading_full() => format!("{} \u{b7} {READING_FULL}", target.checkout.display()),
+            Listing::Ready(loaded) if loaded.narrowed => format!("{} \u{b7} {}", target.checkout.display(), loaded.base),
             Listing::Ready(loaded) => format!("{} \u{b7} against {}", target.checkout.display(), loaded.base),
             _ => target.checkout.display().to_string(),
         }
@@ -362,9 +391,16 @@ impl DiffView {
     /// The same beside the conversation, which already names the checkout: only the base.
     pub fn compared(&self) -> String {
         match &self.listing {
+            Listing::Ready(_) if self.reading_full() => READING_FULL.into(),
+            Listing::Ready(loaded) if loaded.narrowed => format!("Changes in {}", loaded.base),
             Listing::Ready(loaded) => format!("Compared with {}", loaded.base),
             _ => String::new(),
         }
+    }
+
+    /// All of the session was asked for and its last day is still what is shown: that can take git a while.
+    fn reading_full(&self) -> bool {
+        self.narrowed() && self.full_session
     }
 
     /// What the panel says in place of its lists, if anything (loading, a problem, no changes).
@@ -377,7 +413,7 @@ impl DiffView {
                 Files::Loading => Some("Reading this turn's files\u{2026}".into()),
                 Files::Failed(e) => Some(format!("git could not read this turn's files: {e}")),
                 Files::Ready(files) if files.is_empty() && self.filter == 0 => {
-                    Some(format!("No changes since {}.", loaded.base))
+                    Some(format!("No changes {} {}.", if loaded.narrowed { "in" } else { "since" }, loaded.base))
                 }
                 Files::Ready(files) if files.is_empty() => Some("This turn changed no files.".into()),
                 Files::Ready(_) => None,
@@ -402,6 +438,9 @@ impl DiffView {
     }
 
     fn request(&mut self, job: Job) -> Request {
+        if !matches!(job, Job::Changes { .. }) && self.reading_full() {
+            self.full_session = false;
+        }
         self.seq += 1;
         self.waiting = Some(self.seq);
         Request { seq: self.seq, job }
@@ -443,16 +482,29 @@ impl DiffView {
 
     /// The filter's files are known: choose the kept file, else the first, and ask for its patch.
     fn files_arrived(&mut self, files: Vec<FileChange>) -> Option<Request> {
-        if let Some(wanted) = self.wanted.take().filter(|_| !files.is_empty()) {
-            // git names files from the repository's root, which may be above the session's folder.
-            let named = files.iter().filter(|f| wanted.ends_with(&f.path)).max_by_key(|f| f.path.components().count());
-            let Some(named) = named.map(|f| f.path.clone()) else {
-                self.clear_files(Files::Ready(files));
-                let name = wanted.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.patch = Patch::Unchanged(name);
-                return None;
-            };
-            self.keep_file = Some(named);
+        if let Some(wanted) = self.wanted.take() {
+            if files.is_empty() {
+                if self.filter == 0 && self.can_show_full() {
+                    self.wanted = Some(wanted);
+                    self.full_session = true;
+                    return self.reload();
+                }
+            } else {
+                // git names files from the repository's root, which may be above the session's folder.
+                let named = files.iter().filter(|f| wanted.ends_with(&f.path)).max_by_key(|f| f.path.components().count());
+                let Some(named) = named.map(|f| f.path.clone()) else {
+                    if self.filter == 0 && self.can_show_full() {
+                        self.wanted = Some(wanted);
+                        self.full_session = true;
+                        return self.reload();
+                    }
+                    self.clear_files(Files::Ready(files));
+                    let name = wanted.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                    self.patch = Patch::Unchanged(name);
+                    return None;
+                };
+                self.keep_file = Some(named);
+            }
         }
         let keep = self.keep_file.take();
         let chosen = keep
@@ -544,7 +596,7 @@ mod tests {
         // Copying a file's path and reverting it go by the same folder.
         let shown = view.checkout();
         let _ = std::fs::remove_dir_all(&top);
-        assert_eq!(first.job, Job::Changes { checkout: top.clone(), begun: None });
+        assert_eq!(first.job, Job::Changes { checkout: top.clone(), begun: None, full_session: false });
         assert_eq!(shown, Some(top));
     }
 
@@ -568,7 +620,88 @@ mod tests {
                 files: vec![file("src/a.rs", Some(3), Some(1)), file("logo.png", None, None)],
                 commits: vec![commit("c2", "turn 2"), commit("c1", "turn 1")],
             },
+            narrowed: false,
         }
+    }
+
+    /// The last day of that session: its second turn.
+    fn last_day() -> Loaded {
+        let mut last = loaded();
+        (last.base, last.narrowed) = ("the last 24 hours".into(), true);
+        last.changes.commits.pop();
+        last
+    }
+
+    fn asks_for_all(request: &Request) -> bool {
+        matches!(request.job, Job::Changes { full_session: true, .. })
+    }
+
+    #[test]
+    fn the_last_day_widens_to_the_full_session_and_stays_so_until_another_one_is_shown() {
+        let mut view = DiffView::default();
+        let first = view.open(target("s-1"));
+        assert!(!asks_for_all(&first) && !view.can_show_full(), "nothing is known yet");
+        view.take(first.seq, Answer::Changes(Ok(last_day())));
+        assert_eq!(view.compared(), "Changes in the last 24 hours");
+        assert_eq!(view.subtitle(), "D:/code/demo \u{b7} the last 24 hours");
+        let patch = view.choose_file(1).unwrap();
+        view.take(patch.seq, Answer::Patch(Ok("+x".into())));
+
+        assert!(view.can_show_full());
+        let full = view.show_full().unwrap();
+        assert!(asks_for_all(&full));
+        assert_eq!((view.can_show_full(), view.show_full()), (false, None), "asked once");
+        assert_eq!(view.compared(), "Reading the full session\u{2026}");
+        assert!(view.notice().is_none() && matches!(view.patch(), Patch::Ready(_)), "what is shown stays until then");
+        let mut all = loaded();
+        all.changes.files.insert(0, file("docs/older.md", Some(9), Some(0)));
+        let patch = view.take(full.seq, Answer::Changes(Ok(all))).unwrap();
+        assert!(matches!(&patch.job, Job::Patch { file, .. } if file == Path::new("logo.png")), "{patch:?}");
+        assert_eq!((view.file(), view.filters().len(), view.compared().as_str()), (Some(2), 3, "Compared with main"));
+
+        assert!(asks_for_all(&view.reload().unwrap()));
+        assert!(asks_for_all(&view.open(target("s-1"))), "opened again on a file of the same session");
+        assert!(!asks_for_all(&view.open(target("s-2"))));
+        assert!(!asks_for_all(&view.open(target("s-1"))));
+    }
+
+    #[test]
+    fn a_quiet_last_day_says_so_and_still_offers_the_full_session() {
+        let mut view = DiffView::default();
+        let first = view.open(target("s-1"));
+        let mut quiet = last_day();
+        quiet.changes.files.clear();
+        view.take(first.seq, Answer::Changes(Ok(quiet)));
+        assert_eq!(view.notice().as_deref(), Some("No changes in the last 24 hours."));
+        assert!(view.can_show_full());
+    }
+
+    #[test]
+    fn choosing_a_file_while_the_full_session_loads_keeps_the_button_ready() {
+        let mut view = DiffView::default();
+        let first = view.open(target("s-1"));
+        let _ = view.take(first.seq, Answer::Changes(Ok(last_day())));
+        let full = view.show_full().unwrap();
+        assert!(!view.can_show_full());
+        let patch = view.choose_file(1).unwrap();
+        assert!(matches!(patch.job, Job::Patch { .. }));
+        assert!(view.can_show_full(), "cancelling the full read restores the button");
+        assert_eq!(view.compared(), "Changes in the last 24 hours");
+        assert_eq!(view.take(full.seq, Answer::Changes(Ok(loaded()))), None);
+    }
+
+    #[test]
+    fn asking_for_an_older_file_widens_past_the_last_day() {
+        let mut view = DiffView::default();
+        let first = view.open(target("s-1"));
+        view.show_file(Path::new("D:/code/demo/docs/older.md"));
+        let widen = view.take(first.seq, Answer::Changes(Ok(last_day()))).unwrap();
+        assert!(asks_for_all(&widen), "missing from the last 24 hours widens automatically");
+        let mut all = loaded();
+        all.changes.files.insert(0, file("docs/older.md", Some(4), Some(0)));
+        let patch = view.take(widen.seq, Answer::Changes(Ok(all))).unwrap();
+        assert!(matches!(&patch.job, Job::Patch { file, .. } if file == Path::new("docs/older.md")));
+        assert_eq!(view.file(), Some(0));
     }
 
     /// An open panel that has its changes and the first file's patch request.
@@ -598,7 +731,7 @@ mod tests {
         let mut view = DiffView::default();
         assert!(!view.is_open());
         let first = view.open(target("s-1"));
-        assert_eq!(first.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun });
+        assert_eq!(first.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun, full_session: false });
         assert!(view.is_open() && view.is_waiting());
         assert_eq!(view.notice().as_deref(), Some("Reading the session's changes\u{2026}"));
 
@@ -720,7 +853,7 @@ mod tests {
         let files = view.choose_filter(1).unwrap();
         view.take(files.seq, Answer::CommitFiles(Ok(vec![file("logo.png", None, None)])));
         let refresh = view.run_ended(Some("s-1")).unwrap();
-        assert_eq!(refresh.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun });
+        assert_eq!(refresh.job, Job::Changes { checkout: "D:/code/demo".into(), begun: target("s-1").begun, full_session: false });
         assert!(matches!(view.listing(), Listing::Ready(_)), "what is shown stays until the answer comes");
 
         let mut later = loaded();

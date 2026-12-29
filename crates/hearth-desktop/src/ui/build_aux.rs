@@ -343,6 +343,7 @@ pub(super) fn build_aux_pane(
     let aux_tok_out = make_tok_item(ui, tok_r1, p.green, "Out 0");
     let tok_r2 = ui.row(aux_card_tok, Style::new().w(Len::Fill(1.0)).gap(8.0));
     let aux_tok_think = make_tok_item(ui, tok_r2, Color::hex(0x9B8AFB), "Think 0");
+    inspector::show_thinking(ui, aux_tok_think, 0);
     let aux_tok_cache = make_tok_item(ui, tok_r2, p.amber, "Cache 0");
 
     ui.column(aux_pane, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
