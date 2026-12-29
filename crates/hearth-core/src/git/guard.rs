@@ -3,8 +3,14 @@
 //! only those settings name is not started. What the person set for all their repositories counts as always.
 
 use super::run::{Fail, Limit};
+use crate::path_key::{lexical_normalize, strip_verbatim};
+use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::hash::BuildHasher;
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// No folder: no hook is found in it.
 const NO_HOOKS: &str = "/dev/null";
@@ -78,10 +84,42 @@ pub(super) fn shown_plainly<'a>(args: &[&'a str]) -> Vec<&'a str> {
     [first, more, rest].concat()
 }
 
-/// The filters and merge programs that the repository's own settings name.
+/// The filters and merge programs that the repository's own settings name. Every `diff` and `status` asks, so git is started
+/// for it only when the settings, read here each time, could name one and are not those it answered for already.
 fn own_programs(place: &[&OsStr]) -> Result<Vec<String>, Fail> {
+    let Some(seen) = Settings::at(place) else { return ask_git(place).map(|(found, _)| found) };
+    if !seen.have_section(&["filter", "merge", "include"]) {
+        return Ok(Vec::new());
+    }
+    // An included file can change by itself. And of two repositories, which one git takes hangs on more than their settings.
+    let [repo] = seen.repos.as_slice() else { return ask_git(place).map(|(found, _)| found) };
+    if seen.have_section(&["include"]) {
+        return ask_git(place).map(|(found, _)| found);
+    }
+    // Its hasher has a key of its own in each process, so nobody can write settings that pass for others.
+    static KNOWN: LazyLock<Mutex<HashMap<PathBuf, (u64, Vec<String>)>>> = LazyLock::new(Mutex::default);
+    let known = || KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = known().hasher().hash_one(&seen.files);
+    if let Some((_, found)) = known().get(repo).filter(|(then, _)| *then == now) {
+        return Ok(found.clone());
+    }
+    let (found, was_read) = ask_git(place)?;
+    // Only what git surely read, and what nobody wrote to while it did.
+    if was_read && Settings::at(place).as_ref() == Some(&seen) {
+        let mut known = known();
+        if known.len() >= KNOWN_MAX {
+            known.clear();
+        }
+        known.insert(repo.clone(), (now, found.clone()));
+    }
+    Ok(found)
+}
+
+/// What git itself says of [`own_programs`], and whether it read a repository's settings for it.
+fn ask_git(place: &[&OsStr]) -> Result<(Vec<String>, bool), Fail> {
     let mut look = Command::new("git");
-    look.args(place).args(["config", "--show-scope", "--includes", "-z", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver)$"]);
+    // The first of these names stands in the settings of every repository that git made.
+    look.args(place).args(["config", "--show-scope", "--includes", "-z", "--get-regexp", r"^(core\.repositoryformatversion|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$"]);
     let out = Limit::of(&["config", "--get-regexp"]).output(&mut look, None)?;
     // 1: there are none.
     if !matches!(out.status.code(), Some(0 | 1)) {
@@ -89,20 +127,156 @@ fn own_programs(place: &[&OsStr]) -> Result<Vec<String>, Fail> {
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parts = text.split('\0');
-    let mut found = Vec::new();
+    let (mut found, mut was_read) = (Vec::new(), false);
     while let (Some(scope), Some(entry)) = (parts.next(), parts.next()) {
         let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
-        if !matches!(scope, "system" | "global") && !LFS.contains(&value) {
+        if key == "core.repositoryformatversion" {
+            was_read |= scope == "local";
+        } else if !matches!(scope, "system" | "global") && !LFS.contains(&value) {
             found.push(key.to_string());
         }
     }
-    Ok(found)
+    Ok((found, was_read))
+}
+
+/// With one of these git looks elsewhere for its repository or its settings.
+const ELSEWHERE: [&str; 5] = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
+/// A longer settings file is left to git.
+const SETTINGS_MAX: u64 = 256 * 1024;
+const KNOWN_MAX: usize = 256;
+
+/// The settings of every repository that git could find from a folder. git passes over a `.git` that is not whole and takes
+/// the next one further up; instead of judging that as it does, all of them are read.
+#[derive(Debug, Default, PartialEq)]
+struct Settings {
+    repos: Vec<PathBuf>,
+    files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+impl Settings {
+    /// `None` when anything on the way is not plain to see: then git is asked.
+    fn at(place: &[&OsStr]) -> Option<Settings> {
+        let [how, folder] = place else { return None };
+        if *how != "-C" || ELSEWHERE.iter().any(|name| std::env::var_os(name).is_some()) {
+            return None;
+        }
+        let named = lexical_normalize(&strip_verbatim(PathBuf::from(folder.to_str()?)));
+        let real = real_folder(&named)?;
+        // Through a link, git goes up from the one or the other, by the system.
+        let mut starts = vec![named];
+        if starts[0] != real {
+            starts.push(real);
+        }
+        let mut seen = Settings::default();
+        for folder in starts.iter().flat_map(|start| start.ancestors()) {
+            let dot = folder.join(".git");
+            match there(std::fs::metadata(&dot))? {
+                Some(m) if m.is_dir() => seen.add(&dot)?,
+                Some(_) => seen.add(&path_in(small(&dot)??.strip_prefix(b"gitdir: ")?, folder)?)?,
+                None => {}
+            }
+            // A repository without a checkout is the folder itself.
+            if there(std::fs::symlink_metadata(folder.join("HEAD")))?.is_some_and(|m| !m.is_dir()) {
+                seen.add(folder)?;
+            }
+        }
+        (!seen.repos.is_empty()).then_some(seen)
+    }
+
+    fn add(&mut self, repo: &Path) -> Option<()> {
+        let real = real_folder(repo)?;
+        // A `..` in `commondir` may lead elsewhere from a link than from what it points to.
+        for own in [repo, real.as_path()] {
+            // A worktree shares the settings of the repository it was made from.
+            let common = match small(&own.join("commondir"))? {
+                Some(text) => path_in(&text, own)?,
+                None => own.to_path_buf(),
+            };
+            real_folder(&common)?;
+            let shared = common.join("config");
+            let text = small(&shared)??;
+            self.keep(shared, text);
+            let worktrees = own.join("config.worktree");
+            if let Some(text) = small(&worktrees)? {
+                self.keep(worktrees, text);
+            }
+        }
+        if !self.repos.contains(&real) {
+            self.repos.push(real);
+        }
+        Some(())
+    }
+
+    fn keep(&mut self, file: PathBuf, text: Vec<u8>) {
+        if !self.files.iter().any(|(f, t)| *f == file && *t == text) {
+            self.files.push((file, text));
+        }
+    }
+
+    /// Whether a section's name begins with one of `names`. It follows its bracket at once, in any letter case; a bracket
+    /// elsewhere only makes this say yes too often.
+    fn have_section(&self, names: &[&str]) -> bool {
+        let begins = |text: &[u8]| names.iter().any(|n| text.get(..n.len()).is_some_and(|t| t.eq_ignore_ascii_case(n.as_bytes())));
+        self.files.iter().any(|(_, text)| text.split(|b| *b == b'[').skip(1).any(|rest| begins(rest.trim_ascii_start())))
+    }
+}
+
+/// `Some(None)` when there is no such file, `None` when that cannot be told.
+fn there<T>(looked: std::io::Result<T>) -> Option<Option<T>> {
+    match looked {
+        Ok(it) => Some(Some(it)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
+/// The bytes of a file that may be missing; `None` when it cannot be read or is too long.
+fn small(file: &Path) -> Option<Option<Vec<u8>>> {
+    let Some(open) = there(std::fs::File::open(file))? else { return Some(None) };
+    if !open.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = Vec::new();
+    open.take(SETTINGS_MAX + 1).read_to_end(&mut text).ok()?;
+    (text.len() as u64 <= SETTINGS_MAX).then_some(Some(text))
+}
+
+/// The path that a `.git` file or `commondir` holds, seen from `folder`. `None` for one on another PC, which is not even
+/// looked at, for one that begins at the root of a drive it does not name, or for `..` after a normal name (which may
+/// cross a link differently than git does).
+fn path_in(text: &[u8], folder: &Path) -> Option<PathBuf> {
+    let named = Path::new(std::str::from_utf8(text).ok()?.trim_end_matches(['\n', '\r']));
+    let mut saw_normal = false;
+    for c in named.components() {
+        match c {
+            Component::Normal(_) => saw_normal = true,
+            Component::ParentDir if saw_normal => return None,
+            _ => {}
+        }
+    }
+    match named.components().next()? {
+        Component::Prefix(_) | Component::RootDir => is_on_this_pc(named).then(|| named.to_path_buf()),
+        _ => Some(folder.join(named)),
+    }
+}
+
+fn real_folder(folder: &Path) -> Option<PathBuf> {
+    let real = is_on_this_pc(folder).then(|| std::fs::canonicalize(folder).ok()).flatten()?;
+    real.to_str()?;
+    Some(strip_verbatim(real)).filter(|real| is_on_this_pc(real))
+}
+
+/// A whole path, on Windows with its drive's letter.
+fn is_on_this_pc(path: &Path) -> bool {
+    let drive = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)));
+    path.is_absolute() && (drive || !cfg!(windows))
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::git::{git, is_worktree_dirty, session_changes, snapshot};
-    use std::path::Path;
+    use super::*;
+    use crate::git::{git, is_worktree_dirty, session_changes, snapshot, with_cap};
+    use std::time::Duration;
     use tempfile::TempDir;
 
     fn repo(at: &Path) {
@@ -211,5 +385,143 @@ mod tests {
         git(&top, &["checkout", "--", "[ab].txt"]).unwrap();
         let kept = names.map(|n| std::fs::read_to_string(top.join(n)).unwrap().starts_with("an hour"));
         assert_eq!(kept, [false, true, true]);
+    }
+
+    fn asked(at: &Path) -> Result<Vec<String>, Fail> {
+        own_programs(&["-C".as_ref(), at.as_os_str()])
+    }
+
+    /// The same without git: asking it runs out of time at once.
+    fn known(at: &Path) -> Result<Vec<String>, Fail> {
+        with_cap("config", Duration::ZERO, || asked(at))
+    }
+
+    fn add_to(file: &Path, text: &str) {
+        let was = std::fs::read_to_string(file).unwrap_or_default();
+        std::fs::write(file, was + text).unwrap();
+    }
+
+    const LFS_HERE: &str = "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n";
+
+    #[test]
+    fn settings_that_name_no_program_are_read_without_git() {
+        let tmp = TempDir::new().unwrap();
+        let (top, copy) = (tmp.path().join("demo"), tmp.path().join("copy"));
+        repo(&top);
+        std::fs::create_dir_all(top.join("src/deep")).unwrap();
+        // As in every clone: this `merge` is a key, no section.
+        add_to(&top.join(".git/config"), "[remote \"origin\"]\n\turl = x\n[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n");
+        git(&top, &["worktree", "add", "-q", "--detach", &copy.to_string_lossy()]).unwrap();
+        for at in [top.clone(), top.join("src/deep"), copy] {
+            assert_eq!(known(&at), Ok(vec![]), "{}", at.display());
+        }
+        assert!(matches!(known(tmp.path()), Err(Fail::TimedOut(_))), "no repository in sight: git is asked");
+    }
+
+    #[test]
+    fn a_program_written_in_a_moment_ago_is_seen() {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path().join("demo");
+        repo(&top);
+        let config = top.join(".git/config");
+        let plain = std::fs::read_to_string(&config).unwrap();
+        let time = std::fs::metadata(&config).unwrap().modified().unwrap();
+        // Its time stays, so only the text can tell.
+        let write = |more: &str| {
+            std::fs::write(&config, format!("{plain}{more}")).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&config).unwrap().set_modified(time).unwrap();
+        };
+        for (more, key) in [
+            ("[filter \"x\"]\n\tclean = y\n", "filter.x.clean"),
+            ("[FILTER \"x\"]\n\tSmudge = y\n", "filter.x.smudge"),
+            ("[Filter.x]process=y\n", "filter.x.process"),
+            ("[Merge \"x\"]\n\tdriver = y\n", "merge.x.driver"),
+        ] {
+            write("");
+            assert_eq!(known(&top), Ok(vec![]));
+            write(more);
+            assert!(matches!(known(&top), Err(Fail::TimedOut(_))), "git has to be asked: {more}");
+            assert_eq!(asked(&top), Ok(vec![key.to_string()]), "{more}");
+            assert_eq!(known(&top), Ok(vec![key.to_string()]), "asked once is enough: {more}");
+        }
+        write(LFS_HERE);
+        assert_eq!((asked(&top), known(&top)), (Ok(vec![]), Ok(vec![])), "a program the person installed");
+        let other = LFS_HERE.replace("git-lfs", "git-lfz");
+        assert_eq!(other.len(), LFS_HERE.len());
+        write(&other);
+        assert_eq!(asked(&top), Ok(vec!["filter.lfs.clean".to_string()]));
+    }
+
+    #[test]
+    fn a_program_in_an_included_file_is_seen() {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path().join("demo");
+        repo(&top);
+        let (config, more) = (top.join(".git/config"), top.join("more"));
+        let plain = std::fs::read_to_string(&config).unwrap();
+        for section in ["[include]", "[InClude]", "[includeIf \"onbranch:main\"]"] {
+            std::fs::write(&config, format!("{plain}{section}\n\tpath = ../more\n")).unwrap();
+            std::fs::write(&more, LFS_HERE).unwrap();
+            assert_eq!(asked(&top), Ok(vec![]), "{section}");
+            std::fs::write(&more, "[filter \"x\"]\n\tclean = y\n").unwrap();
+            assert_eq!(asked(&top), Ok(vec!["filter.x.clean".to_string()]), "{section}");
+            assert!(matches!(known(&top), Err(Fail::TimedOut(_))), "never kept: {section}");
+        }
+    }
+
+    #[test]
+    fn a_worktrees_own_settings_are_seen() {
+        let tmp = TempDir::new().unwrap();
+        let (top, copy) = (tmp.path().join("demo"), tmp.path().join("copy"));
+        repo(&top);
+        git(&top, &["worktree", "add", "-q", "--detach", &copy.to_string_lossy()]).unwrap();
+        git(&top, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+        assert_eq!(known(&copy), Ok(vec![]));
+        git(&copy, &["config", "--worktree", "filter.x.clean", "y"]).unwrap();
+        assert_eq!(asked(&copy), Ok(vec!["filter.x.clean".to_string()]));
+        assert_eq!(known(&top), Ok(vec![]), "they are not the others'");
+        git(&top, &["config", "filter.z.clean", "y"]).unwrap();
+        let mut both = asked(&copy).unwrap();
+        both.sort();
+        assert_eq!(both, ["filter.x.clean", "filter.z.clean"]);
+    }
+
+    /// git passes over a `.git` without a HEAD, and takes the repository around it.
+    #[test]
+    fn a_harmless_git_folder_does_not_hide_the_one_git_takes() {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path().join("demo");
+        repo(&top);
+        git(&top, &["config", "filter.x.clean", "y"]).unwrap();
+        let sub = top.join("sub");
+        std::fs::create_dir_all(sub.join(".git")).unwrap();
+        std::fs::write(sub.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        assert_eq!(asked(&sub), Ok(vec!["filter.x.clean".to_string()]));
+        // The same the other way round: whole now, and its own settings count, until it is broken again.
+        repo(&sub);
+        assert_eq!(asked(&sub), Ok(vec![]));
+        std::fs::remove_file(sub.join(".git/HEAD")).unwrap();
+        assert_eq!(asked(&sub), Ok(vec!["filter.x.clean".to_string()]));
+    }
+
+    #[test]
+    fn a_git_file_that_names_another_pc_is_left_to_git() {
+        let here = Path::new(if cfg!(windows) { r"C:\demo" } else { "/demo" });
+        if cfg!(windows) {
+            for far in [r"\\server\share\x", "//server/share/x", r"\\?\UNC\server\share\x", r"\\.\pipe\x", r"\x", "/x", "D:x"] {
+                assert_eq!(path_in(far.as_bytes(), here), None, "{far}");
+            }
+            assert_eq!(path_in(b"D:/x/.git/worktrees/y\r\n", here), Some("D:/x/.git/worktrees/y".into()));
+        }
+        assert_eq!(path_in(b"../x\n", here), Some(here.join("../x")));
+        assert_eq!(path_in(b"\n", here), None);
+        let tmp = TempDir::new().unwrap();
+        let look = |text: &[u8]| {
+            std::fs::write(tmp.path().join(".git"), text).unwrap();
+            Settings::at(&["-C".as_ref(), tmp.path().as_os_str()])
+        };
+        for text in [&b"gitdir: gone\n"[..], b"gitdir:x\n", b"", b"gitdir: \xff\n"] {
+            assert_eq!(look(text), None);
+        }
     }
 }

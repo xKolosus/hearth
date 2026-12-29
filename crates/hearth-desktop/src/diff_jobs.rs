@@ -106,28 +106,41 @@ pub fn run(job: Job) -> Answer {
 }
 
 fn load_changes(checkout: &Path, begun: Option<DateTime<Utc>>) -> Result<Loaded, Problem> {
-    // A folder git does not know (or one that is gone) is said plainly, not as git's error.
-    if git(checkout, &["rev-parse", "--is-inside-work-tree"]).is_err() {
-        return Err(Problem::NotARepo);
-    }
+    // Two answers from one git. In a repository without a commit it gives neither, so then the folder is asked about alone.
+    let head = match git(checkout, &["rev-parse", "--is-inside-work-tree", "HEAD"]) {
+        Ok(said) => said.lines().last().map(str::to_string),
+        // A folder git does not know (or one that is gone) is said plainly, not as git's error.
+        Err(_) if git(checkout, &["rev-parse", "--is-inside-work-tree"]).is_err() => return Err(Problem::NotARepo),
+        Err(_) => None,
+    };
     let base = default_branch(checkout).ok_or(Problem::NoBase)?;
+    let fork = |with: &str| git(checkout, &["merge-base", with, "HEAD"]).ok();
     // A branch whose history was written anew shares no commit with the base: then the session's own start is all there is.
-    let shares = |with: &str| git(checkout, &["merge-base", with, "HEAD"]).is_ok();
-    let related = shares(&base);
-    let mut changes = session_changes(checkout, if related { &base } else { "HEAD" }).map_err(Problem::Git)?;
-    let base = if related { base } else { "the last commit".into() };
+    let left_base = fork(&base);
     // At work on the base itself, or its commits are in the base by now: what came since the session began says more.
-    let start = begun.filter(|_| changes.commits.is_empty()).and_then(|b| Some((b, head_at(checkout, b)?))).filter(|(_, head)| shares(head));
-    let base = match start {
-        None => base,
-        Some((begun, head)) => {
-            changes = session_changes(checkout, &head).map_err(Problem::Git)?;
+    let has_no_commits = left_base.is_none() || left_base == head;
+    let start = begun.filter(|_| has_no_commits).and_then(|b| Some((b, head_at(checkout, b)?)));
+    let since = match start {
+        Some((begun, start)) => match session_changes(checkout, &start) {
+            Ok(changes) => Some((begun, changes)),
+            // Its start is in another history; any other failure is told.
+            Err(why) if fork(&start).is_some() => return Err(Problem::Git(why)),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    let (base, mut changes) = match since {
+        Some((begun, changes)) => {
             // The session may be older than what git remembers of this folder.
             let (what, at) = match oldest_note(checkout).filter(|oldest| *oldest > begun) {
                 Some(oldest) => ("the oldest state git remembers here", oldest),
                 None => ("the start of this session", begun),
             };
-            format!("{what} ({})", at.with_timezone(&Local).format("%d %b %H:%M"))
+            (format!("{what} ({})", at.with_timezone(&Local).format("%d %b %H:%M")), changes)
+        }
+        None => {
+            let changes = session_changes(checkout, if left_base.is_some() { &base } else { "HEAD" }).map_err(Problem::Git)?;
+            (if left_base.is_some() { base } else { "the last commit".into() }, changes)
         }
     };
     if let Some(begun) = begun {
@@ -331,6 +344,54 @@ mod tests {
         assert!(older.base.starts_with("the oldest state git remembers here ("), "{}", older.base);
         assert_eq!(commits(&begun), ["later", "after"]);
         assert_eq!((on_a_branch.base.as_str(), commits(&on_a_branch)), ("main", vec!["on the branch".to_string()]));
+    }
+
+    #[test]
+    fn a_session_on_main_is_compared_with_its_start_and_nothing_else() {
+        let repo = std::env::temp_dir().join(format!("hearth-diff-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let start = 1_700_000_000;
+        let g = |at: i64, args: &[&str]| {
+            let mut cmd = std::process::Command::new("git");
+            cmd.arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args);
+            let done = cmd.env("GIT_COMMITTER_DATE", format!("{at} +0000")).output().unwrap();
+            assert!(done.status.success(), "{args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_string()
+        };
+        let load = |begun: Option<i64>| load_changes(&repo, begun.and_then(|b| DateTime::from_timestamp(b, 0)));
+        let not_a_repo = load(Some(start));
+        g(start, &["init", "-q", "-b", "main"]);
+        let no_commit_yet = load(Some(start));
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        g(start, &["add", "."]);
+        g(start, &["commit", "-q", "-m", "before"]);
+        let first = g(start, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("a.txt"), "one\ntwo\n").unwrap();
+        let unsaved = load(Some(start + 1800));
+        let unsaved_so_far = session_changes(&repo, &first);
+        g(start + 3600, &["commit", "-q", "-am", "after"]);
+        std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+        let committed = load(Some(start + 1800));
+        let committed_so_far = session_changes(&repo, &first);
+        // A branch whose work is in main by now, and main went on.
+        g(start + 3600, &["checkout", "-q", "-b", "work"]);
+        g(start + 3600, &["checkout", "-q", "main"]);
+        g(start + 7200, &["commit", "-q", "--allow-empty", "-m", "main goes on"]);
+        g(start + 7200, &["checkout", "-q", "work"]);
+        let brought_in = load(Some(start + 1800));
+        let begun_unknown = load(None);
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert_eq!(not_a_repo, Err(Problem::NotARepo));
+        assert_eq!(no_commit_yet, Err(Problem::NoBase));
+        for (got, expected) in [(unsaved, &unsaved_so_far), (committed, &committed_so_far), (brought_in, &committed_so_far)] {
+            let got = got.unwrap();
+            assert!(got.base.starts_with("the start of this session ("), "{}", got.base);
+            assert_eq!((&got.changes, &got.changes.fork_point), (expected.as_ref().unwrap(), &first));
+        }
+        let unknown = begun_unknown.unwrap();
+        assert_eq!((unknown.base.as_str(), unknown.changes.commits.len(), unknown.changes.files.len()), ("main", 0, 1));
     }
 
     #[test]

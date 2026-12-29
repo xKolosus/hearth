@@ -93,30 +93,41 @@ pub fn oldest_note(worktree: &Path) -> Option<DateTime<Utc>> {
 
 /// Takes out of `changes` what lay there, unsaved in git, before `begun`: new files and edits that nobody wrote to since.
 pub fn leave_out_older(top: &Path, changes: &mut SessionChanges, begun: DateTime<Utc>) -> Result<(), String> {
-    let list = |args: &[&str]| git(top, args).map(|t| t.split('\0').filter(|f| !f.is_empty()).map(PathBuf::from).collect::<HashSet<_>>());
     let untouched = |f: &PathBuf| {
         let Ok(meta) = std::fs::symlink_metadata(top.join(f)) else { return false };
         // A copy keeps the time its text was written, but it was made now.
         let made = meta.created().ok().is_some_and(|t| DateTime::<Utc>::from(t) >= begun);
         !made && meta.modified().is_ok_and(|t| DateTime::<Utc>::from(t) < begun)
     };
-    let mut new = list(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    new.retain(untouched);
+    // Only these can go, so git is asked no more than it takes to judge them.
+    let old: HashSet<PathBuf> = changes.files.iter().map(|f| f.path.clone()).filter(untouched).collect();
+    if old.is_empty() {
+        return Ok(());
+    }
+    let of_old = |args: &[&str]| git(top, args).map(|t| t.split('\0').map(PathBuf::from).filter(|f| old.contains(f)).collect::<HashSet<_>>());
+    let new = of_old(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     let moved = moved_here(top, &changes.fork_point, &new)?;
-    let edited = list(&["diff", "--name-only", "--diff-filter=AM", "-z", "HEAD"])?;
-    let committed = list(&["diff", "--name-only", "-z", &changes.fork_point, "HEAD"])?;
-    changes.files.retain(|f| {
-        let older = new.contains(&f.path) || (edited.contains(&f.path) && !committed.contains(&f.path) && untouched(&f.path));
-        !older || moved.contains(&f.path)
-    });
+    let mut edited = HashSet::new();
+    if new.len() < old.len() {
+        edited = of_old(&["diff", "--name-only", "--diff-filter=AM", "-z", "HEAD"])?;
+    }
+    // Without a commit since, HEAD is the fork point itself.
+    if !edited.is_empty() && !changes.commits.is_empty() {
+        let committed = of_old(&["diff", "--name-only", "-z", &changes.fork_point, "HEAD"])?;
+        edited.retain(|f| !committed.contains(f));
+    }
+    changes.files.retain(|f| moved.contains(&f.path) || !(new.contains(&f.path) || edited.contains(&f.path)));
     Ok(())
 }
 
 /// Those of `new` that are a file git misses elsewhere: moving a file changes none of its times.
 fn moved_here(top: &Path, fork_point: &str, new: &HashSet<PathBuf>) -> Result<HashSet<PathBuf>, String> {
+    if new.is_empty() {
+        return Ok(HashSet::new());
+    }
     let gone = git(top, &["diff", "--raw", "--no-abbrev", "--no-renames", "--diff-filter=D", "-z", fork_point])?;
     let gone: HashSet<&str> = gone.split('\0').filter(|f| f.starts_with(':')).filter_map(|f| f.split(' ').nth(2)).collect();
-    if gone.is_empty() || new.is_empty() {
+    if gone.is_empty() {
         return Ok(HashSet::new());
     }
     let names: String = new.iter().map(|f| format!("{}\n", f.to_string_lossy())).collect();
@@ -155,6 +166,9 @@ const IGNORE_ENDINGS: &str = "--ignore-cr-at-eol";
 pub(super) fn changed_files(worktree: &Path, env: &[(&'static str, String)], revs: &[&str]) -> Result<Vec<FileChange>, String> {
     let list = |how: &[&str]| git_with(worktree, &[&["diff", "--numstat", "-z"], how, revs].concat(), env, None).map(|t| parse_numstat(&t));
     let mut files = list(&[])?;
+    if files.iter().all(|f| f.added.is_none()) {
+        return Ok(files);
+    }
     // git leaves out a file of which only the endings changed.
     let real = list(&[IGNORE_ENDINGS])?;
     for f in files.iter_mut().filter(|f| f.added.is_some()) {
@@ -169,13 +183,33 @@ pub(super) fn shown_patch(worktree: &Path, env: &[(&'static str, String)], revs:
     let of: Vec<&str> = named.iter().flat_map(|f| ["--", f.as_str()]).collect();
     let run = |how: &[&str]| git_with(worktree, &[&["diff"], how, revs, of.as_slice()].concat(), env, None);
     let patch = run(&[IGNORE_ENDINGS])?;
-    if file.is_none() || run(&["--numstat"])? == run(&["--numstat", IGNORE_ENDINGS])? {
+    if file.is_none() {
+        return Ok(patch);
+    }
+    let counts = run(&["--numstat"])?;
+    if counts.is_empty() || shows_all(&patch, &counts) || counts == run(&["--numstat", IGNORE_ENDINGS])? {
         return Ok(patch);
     }
     Ok(match patch.contains("\n@@") {
         true => format!("{ENDINGS_NOTE}\n{patch}"),
         false => ONLY_ENDINGS_NOTE.to_string(),
     })
+}
+
+/// Whether `patch`, made without a look at line endings, has every line that `counts` (`--numstat`, with them) tells of. Sure
+/// when it says yes; anything but one plain file gets a no.
+fn shows_all(patch: &str, counts: &str) -> bool {
+    if counts.contains('\n') {
+        return false;
+    }
+    // A binary file has no lines, and so no endings.
+    if counts.starts_with("-\t-\t") {
+        return true;
+    }
+    let one = patch.starts_with("diff --git ") && !patch.contains("\ndiff --git ");
+    let Some((_, hunks)) = patch.split_once("\n@@ ").filter(|_| one) else { return false };
+    let lines = |sign: char| hunks.lines().skip(1).filter(|l| l.starts_with(sign)).count();
+    counts.starts_with(&format!("{}\t{}\t", lines('+'), lines('-')))
 }
 
 /// The files one commit (one of the session's turns) changed against its parent, for a per-turn filter.
@@ -222,6 +256,24 @@ fn parse_log(text: &str) -> Vec<Commit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::with_cap;
+    use std::time::Duration;
+
+    /// A repository with one commit of `files`, whose line endings stay as they are written.
+    fn repo_of(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let g = |args: &[&str]| git(tmp.path(), args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        g(&["config", "core.autocrlf", "false"]);
+        files.iter().for_each(|(name, text)| std::fs::write(tmp.path().join(name), text).unwrap());
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        tmp
+    }
+
+    fn set_time(file: &Path, to: DateTime<Utc>) {
+        std::fs::OpenOptions::new().write(true).open(file).unwrap().set_modified(to.into()).unwrap();
+    }
 
     #[test]
     fn numstat_lists_files_binaries_and_renames() {
@@ -257,6 +309,87 @@ mod tests {
         assert!(both.starts_with(ENDINGS_NOTE) && both.contains("\n-two") && !both.contains("\n-one"), "{both}");
         assert_eq!(patch("ends.txt"), ONLY_ENDINGS_NOTE);
         assert!(patch("plain.txt").starts_with("diff "), "nothing to say of a file whose endings stayed");
+    }
+
+    #[test]
+    fn a_patch_says_only_what_is_true_of_its_line_endings() {
+        let tmp = repo_of(&[("bin", "a\0b"), ("mode.txt", "one\ntwo\n"), ("signs.txt", "-- a\n++ b\nc\n"), ("same.txt", "x\n"), ("last.txt", "one\ntwo\n")]);
+        let repo = tmp.path();
+        let patch = |name: &str| session_patch(repo, "HEAD", Some(Path::new(name))).unwrap();
+        // Written again with the same text: git counts the binary one as changed, and shows nothing of it.
+        ["bin", "same.txt"].iter().for_each(|f| set_time(&repo.join(f), Utc::now() + chrono::Duration::hours(1)));
+        assert_eq!((patch("bin"), patch("same.txt")), (String::new(), String::new()));
+        std::fs::write(repo.join("bin"), "a\0c").unwrap();
+        assert!(patch("bin").ends_with("differ"), "{}", patch("bin"));
+        // Lines that look like the head of a file.
+        std::fs::write(repo.join("signs.txt"), "++ d\nc\n@@ e\n").unwrap();
+        assert!(patch("signs.txt").starts_with("diff ") && patch("signs.txt").contains("\n--- a\n"), "{}", patch("signs.txt"));
+        std::fs::write(repo.join("signs.txt"), "++ d\r\nc\r\n").unwrap();
+        assert!(patch("signs.txt").starts_with(ENDINGS_NOTE), "{}", patch("signs.txt"));
+        std::fs::write(repo.join("last.txt"), "one\ntwo\n\n \n").unwrap();
+        assert!(patch("last.txt").starts_with("diff "), "{}", patch("last.txt"));
+        // The mode shows although the endings do not.
+        std::fs::write(repo.join("mode.txt"), "one\r\ntwo\r\n").unwrap();
+        git(repo, &["update-index", "--chmod=+x", "mode.txt"]).unwrap();
+        assert_eq!(patch("mode.txt"), ONLY_ENDINGS_NOTE);
+    }
+
+    #[test]
+    fn only_a_patch_with_every_counted_line_needs_no_second_look() {
+        let patch = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@ fn\n a\n-b\n+c\n+d";
+        assert!(shows_all(patch, "2\t1\tx"));
+        assert!(!shows_all(patch, "3\t2\tx"), "the endings changed too");
+        assert!(!shows_all(patch, "2\t1\tx\n0\t0\ty"));
+        assert!(!shows_all(&format!("{patch}\ndiff --git a/x b/x"), "2\t1\tx"));
+        assert!(!shows_all("", "2\t2\tx"));
+        assert!(shows_all("", "-\t-\tx"));
+    }
+
+    #[test]
+    fn nothing_changed_or_only_a_binary_file_is_told_as_before() {
+        let tmp = repo_of(&[("bin", "a\0b"), ("t.txt", "x\n")]);
+        assert_eq!(changed_files(tmp.path(), &[], &["HEAD"]), Ok(vec![]));
+        std::fs::write(tmp.path().join("bin"), "a\0c").unwrap();
+        assert_eq!(changed_files(tmp.path(), &[], &["HEAD"]), Ok(vec![FileChange { path: "bin".into(), added: None, removed: None }]));
+    }
+
+    #[test]
+    fn git_is_not_asked_about_older_work_when_there_is_none() {
+        let tmp = repo_of(&[("a.txt", "one\n")]);
+        let repo = tmp.path();
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        std::fs::write(repo.join("new.txt"), "x\n").unwrap();
+        let mut changes = session_changes(repo, "main").unwrap();
+        let all = changes.clone();
+        // Its first question would run out of time.
+        let ask = |changes: &mut SessionChanges, begun| with_cap("ls-files", Duration::ZERO, || leave_out_older(repo, changes, begun));
+        let hour = chrono::Duration::hours(1);
+        assert_eq!(ask(&mut changes, Utc::now() - hour), Ok(()));
+        assert_eq!(changes, all, "all of it was written since");
+        assert!(ask(&mut changes, Utc::now() + hour).is_err(), "now there is older work to judge");
+        let mut none = SessionChanges { files: Vec::new(), ..all };
+        assert_eq!(ask(&mut none, Utc::now() + hour), Ok(()));
+        assert_eq!(with_cap("diff", Duration::ZERO, || moved_here(repo, "HEAD", &HashSet::new())), Ok(HashSet::new()));
+    }
+
+    #[test]
+    fn older_work_is_left_out_with_and_without_commits_since() {
+        let tmp = repo_of(&[("edited.txt", "one\n"), ("fresh.txt", "one\n"), ("saved.txt", "one\n"), ("gone.txt", "it moves\n")]);
+        let repo = tmp.path();
+        let first = git(repo, &["rev-parse", "HEAD"]).unwrap();
+        ["edited.txt", "fresh.txt", "saved.txt", "note.txt", "new.txt"].iter().for_each(|f| std::fs::write(repo.join(f), "two\n").unwrap());
+        std::fs::rename(repo.join("gone.txt"), repo.join("moved.txt")).unwrap();
+        // The session begins in an hour: all of it is older, but for what is written later still.
+        let begun = Utc::now() + chrono::Duration::hours(1);
+        ["fresh.txt", "new.txt"].iter().for_each(|f| set_time(&repo.join(f), begun + chrono::Duration::hours(1)));
+        let left = || {
+            let mut changes = session_changes(repo, &first).unwrap();
+            leave_out_older(repo, &mut changes, begun).unwrap();
+            changes.files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(), ["fresh.txt", "gone.txt", "moved.txt", "new.txt"]);
+        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "it saves one", "--", "saved.txt"]).unwrap();
+        assert_eq!(left(), ["fresh.txt", "gone.txt", "moved.txt", "new.txt", "saved.txt"]);
     }
 
     #[test]
