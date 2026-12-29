@@ -3,12 +3,13 @@
 //! has a view of its own, so neither disturbs the other. The files are read when the tab comes into sight, when another
 //! session is chosen and when a turn of the shown one ends, never on a clock.
 
+use crate::patch_lines::{fit_list, show_wrap, wrap_button, wrap_code_lines, WrappedRows};
 use crate::project_picker::plural;
 use crate::syntax::SyntaxLang;
 use crate::theme::{fonts, ghost_btn, Palette, RADII, TEXT_SECONDARY, TEXT_UI};
 use crate::worktree_jobs::{run, WorktreeAnswer, WorktreeJob, WorktreeRequest, WorktreeWorker};
 use crate::worktrees_panel::{
-    bind_code_row, bind_tree_row, make_code_row, make_tree_row, preview_syntax_lang, set_notice_slot, CodeRowStore,
+    bind_code_row, bind_tree_row, code_face, make_code_row, make_tree_row, preview_syntax_lang, set_notice_slot, CodeRowStore,
     FileTreeRow, WorktreesView, FILE_ROW_H, LINE_ROW_H,
 };
 use hearth_core::git::{is_in_repo, top_of};
@@ -49,6 +50,7 @@ struct Widgets {
     tree_line: Id,
     file: Id,
     file_path: Id,
+    wrap: Id,
     file_notice: Id,
     cut_bar: Id,
     cut_text: Id,
@@ -80,6 +82,9 @@ pub struct FilesTab {
     rows: Rc<RefCell<Vec<FileTreeRow>>>,
     lines: Rc<RefCell<Vec<String>>>,
     lang: Rc<RefCell<Option<SyntaxLang>>>,
+    /// The file's rows: more than it has lines while long ones are wrapped.
+    wrapped: Rc<RefCell<WrappedRows>>,
+    wrap: bool,
 }
 
 impl FilesTab {
@@ -105,6 +110,8 @@ impl FilesTab {
             rows: Rc::new(RefCell::new(Vec::new())),
             lines: Rc::new(RefCell::new(Vec::new())),
             lang: Rc::new(RefCell::new(None)),
+            wrapped: Rc::default(),
+            wrap: true,
         }
     }
 
@@ -149,13 +156,21 @@ impl FilesTab {
     }
 
     /// The shown session is still the chosen one. Its files are read again when its turn has ended since the last look,
-    /// or when the tab was out of sight.
+    /// or when the tab was out of sight. The window calls this after every frame, so the file also follows its width here.
     pub fn went_on(&mut self, ui: &mut Ui, works: bool) {
         let again = !self.seen || (self.works && !works);
         (self.seen, self.works) = (true, works);
         if again {
             self.read_again(ui);
         }
+        self.fit_file(ui, false);
+    }
+
+    /// Wraps the file to the tab again when its lines `changed`, or the tab, the zoom or the Wrap button did.
+    fn fit_file(&self, ui: &mut Ui, changed: bool) {
+        let Some(w) = &self.widgets else { return };
+        let lines = self.lines.borrow();
+        fit_list(ui, w.preview, &self.wrapped, self.wrap, code_face(lines.len()), changed, |fit| wrap_code_lines(&lines, fit));
     }
 
     pub fn out_of_sight(&mut self) {
@@ -187,7 +202,7 @@ impl FilesTab {
         self.view.close();
         (self.session, self.on_folder, self.previewed, self.reveal) = (None, None, None, false);
         let w = self.widgets.get_or_insert_with(|| {
-            build(ui, slot, &self.palette, self.rows.clone(), self.lines.clone(), self.lang.clone())
+            build(ui, slot, &self.palette, self.rows.clone(), self.lines.clone(), self.lang.clone(), self.wrapped.clone(), self.wrap)
         });
         ui.set_field_text(w.filter, "");
         ui.scroll_to_row(w.tree, 0);
@@ -273,9 +288,15 @@ impl FilesTab {
     pub fn handle(&mut self, ui: &mut Ui, ev: UiEvent) -> bool {
         let Some(w) = &self.widgets else { return false };
         let (ask, changed, larger, filter, tree, preview) = (w.ask, w.changed, w.larger, w.filter, w.tree, w.preview);
+        let wrap = w.wrap;
         match ev {
             UiEvent::Clicked(id) if id == changed => self.pending = Some(FilesAction::ShowChanges),
             UiEvent::Clicked(id) if id == larger => self.pending = Some(FilesAction::Larger),
+            UiEvent::Clicked(id) if id == wrap => {
+                self.wrap = !self.wrap;
+                show_wrap(ui, wrap, self.wrap, &self.palette);
+                self.fit_file(ui, false);
+            }
             UiEvent::Clicked(id) if id == ask => {
                 self.pending = self.view.selected_file.clone().map(|path| FilesAction::Ask { path });
             }
@@ -398,9 +419,7 @@ impl FilesTab {
         if another || !same_lines {
             *self.lang.borrow_mut() = chosen.and_then(preview_syntax_lang);
             *self.lines.borrow_mut() = lines.to_vec();
-            ui.set_virtual_count(w.preview, lines.len());
-            ui.refresh_virtual(w.preview);
-            ui.mark_dirty(w.preview);
+            self.fit_file(ui, true);
         }
         if another {
             ui.select_row(w.preview, None);
@@ -411,6 +430,7 @@ impl FilesTab {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     ui: &mut Ui,
     slot: Id,
@@ -418,6 +438,8 @@ fn build(
     rows: Rc<RefCell<Vec<FileTreeRow>>>,
     lines: Rc<RefCell<Vec<String>>>,
     lang: Rc<RefCell<Option<SyntaxLang>>>,
+    wrapped: Rc<RefCell<WrappedRows>>,
+    wrap: bool,
 ) -> Widgets {
     let f = fonts();
     let wide = || Style::new().w(Len::Fill(1.0));
@@ -451,8 +473,10 @@ fn build(
     let tree_line = line(ui, content);
 
     let below = ui.column(content, wide().h(Len::Fill(1.0)).fill(p.bg));
-    let file = ui.row(below, wide().h(Len::Px(30.0)).pad(16.0, 0.0, 12.0, 0.0).cross(Align::Center).fill(p.surface_alt));
+    let file = ui.row(below, wide().h(Len::Px(30.0)).pad(16.0, 0.0, 12.0, 0.0).gap(8.0).cross(Align::Center).fill(p.surface_alt));
     let file_path = ui.text(file, Label::new("", f.tab, TEXT_SECONDARY, p.ink).ellipsis(Ellipsis::Middle), wide());
+    let wrap_style = Style::new().h(Len::Px(22.0)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.badge);
+    let wrap = wrap_button(ui, file, TEXT_SECONDARY, wrap_style, wrap, p);
     let file_notice = ui.column(below, wide().pad(16.0, 12.0, 16.0, 12.0));
     let cut_bar = ui.row(below, wide().h(Len::Px(28.0)).pad(16.0, 0.0, 12.0, 0.0).cross(Align::Center).fill(p.surface_alt));
     let cut_text = ui.text(cut_bar, Label::new("", f.sans, TEXT_SECONDARY, p.amber).ellipsis(Ellipsis::End), wide());
@@ -462,14 +486,14 @@ fn build(
         0,
         LINE_ROW_H,
         make_code_row(*p, store.clone()),
-        bind_code_row(lines, lang, store, *p),
+        bind_code_row(lines, wrapped, lang, store, *p),
         wide().h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(preview, "The chosen file");
     for id in [ask, tree, tree_line, file, cut_bar] {
         ui.set_visible(id, false);
     }
-    Widgets { count, ask, changed, larger, filter_row, filter, tree_notice, tree, tree_line, file, file_path, file_notice, cut_bar, cut_text, preview }
+    Widgets { count, ask, changed, larger, filter_row, filter, tree_notice, tree, tree_line, file, file_path, wrap, file_notice, cut_bar, cut_text, preview }
 }
 
 #[cfg(test)]
@@ -724,6 +748,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
     }
 
+    /// A long line ran out of the tab at the right.
+    #[test]
+    fn a_long_line_wraps_to_the_narrowest_tab_and_its_button_turns_that_off() {
+        fn wordy(job: WorktreeJob) -> WorktreeAnswer {
+            match job {
+                WorktreeJob::ReadFile { checkout, rel } => {
+                    let text = Some(format!("fn it() {{\n    let all = \"{}\";\n}}\n", "some words ".repeat(12)));
+                    let result = Ok(FilePreview { path: rel.clone(), text, binary: false, sensitive: false, truncated: false, size: 20 });
+                    WorktreeAnswer::FileRead { checkout, rel, result }
+                }
+                other => fake(other),
+            }
+        }
+        let (mut ui, slot, mut tab) = tab(wordy);
+        tab.open(&mut ui, slot, "s".into(), Path::new("D:/code/pear"), false);
+        settle(&mut ui, &mut tab);
+        press(&mut ui, &mut tab, "pear.rs");
+        settle(&mut ui, &mut tab);
+        // The window looks after every frame.
+        tab.went_on(&mut ui, false);
+        ui.layout();
+        assert!(!tab.is_waiting(), "wrapping reads nothing again");
+        let (wrap, preview) = {
+            let w = tab.widgets.as_ref().unwrap();
+            (w.wrap, w.preview)
+        };
+        let rows = tab.wrapped.clone();
+        assert!(rows.borrow().rows().len() > 4, "{:?}", rows.borrow().rows());
+        assert!(rows.borrow().reach(code_face(3), false) <= ui.nodes[preview].rect.w);
+        let numbers: Vec<usize> = rows.borrow().rows().iter().filter_map(|r| r.line_no).collect();
+        assert_eq!(numbers, [1, 2, 3], "each line has its number once");
+        assert!(ui.nodes[wrap].visible && ui.nodes[wrap].rect.right() <= ui.nodes[slot].rect.right());
+        assert_eq!(ui.name(wrap), Some("Wrap long lines, on"));
+
+        assert!(tab.handle(&mut ui, UiEvent::Clicked(wrap)));
+        assert_eq!((rows.borrow().rows().len(), ui.name(wrap)), (3, Some("Wrap long lines, off")));
+        assert_eq!(tab.shown().unwrap().1.as_deref(), Some("pear.rs"), "the file stays");
+        assert!(tab.handle(&mut ui, UiEvent::Clicked(wrap)));
+        assert!(rows.borrow().rows().len() > 4);
+    }
+
     #[test]
     fn everything_fits_in_the_narrowest_tab() {
         let (mut ui, slot, mut tab) = tab(fake);
@@ -737,6 +802,8 @@ mod tests {
         press(&mut ui, &mut tab, &format!("{folder}/another-folder-with-a-long-name"));
         press(&mut ui, &mut tab, &format!("{folder}/another-folder-with-a-long-name/and-a-file-whose-name-is-long-as-well.rs"));
         settle(&mut ui, &mut tab);
+        tab.went_on(&mut ui, false);
+        ui.layout();
         let outer = ui.nodes[slot].rect;
         let mut look = vec![slot];
         while let Some(id) = look.pop() {
@@ -749,6 +816,7 @@ mod tests {
         }
         let w = tab.widgets.as_ref().unwrap();
         assert!(ui.nodes[w.count].rect.w >= 60.0, "the count keeps room beside the three buttons");
+        assert!(ui.nodes[w.wrap].rect.w > 30.0 && ui.nodes[w.file_path].rect.w > 200.0, "and so does the file's name");
         assert!(ui.nodes[w.preview].rect.h > 200.0 && ui.nodes[w.preview].rect.bottom() <= outer.bottom() + 0.6);
     }
 }

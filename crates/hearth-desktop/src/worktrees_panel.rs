@@ -4,9 +4,11 @@
 //! runs on [`WorktreeWorker`] threads off the UI thread; the controller only opens the sheet, polls it, and
 //! executes emitted [`WorktreesAction`]s.
 
-use crate::patch_lines::{classify, LineKind, PatchLine};
+use crate::patch_lines::{
+    classify, fit_list, show_wrap, wrap_button, wrap_code_lines, wrap_patch_lines, CodeFace, LineKind, PatchLine, WrappedRows,
+};
 use crate::project_picker::plural;
-use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
+use crate::syntax::{detect_language, token_color, SyntaxLang};
 use crate::theme::{
     btn, fonts, ghost_btn, leading, modal_overlay, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII,
     SCROLL_CLEARANCE, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
@@ -44,6 +46,8 @@ const RIGHT_PANE_MIN: f32 = 320.0;
 pub(crate) const FILE_ROW_H: f32 = 26.0;
 pub(crate) const LINE_ROW_H: f32 = 18.0;
 const CODE_SIZE: f32 = TEXT_SECONDARY;
+/// What a line of code keeps free at its left, after the line numbers if it has them.
+const CODE_LEFT: f32 = 12.0;
 const TAB_SPACES: &str = "    ";
 /// Maximum lines rendered in the read-only file preview (covers all normal files inside 512 KB).
 pub const MAX_PREVIEW_LINES: usize = 20_000;
@@ -1424,6 +1428,7 @@ struct Widgets {
     tab_files: Id,
     tab_changes: Id,
     tab_worktrees: Id,
+    wrap: Id,
     refresh: Id,
     new_worktree: Id,
     close: Id,
@@ -1512,6 +1517,11 @@ pub struct WorktreesPanel {
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
     active_diff_lang: Rc<RefCell<Option<SyntaxLang>>>,
+    /// The rows those three lists of lines draw: more than there are lines while long ones are wrapped.
+    preview_rows: Rc<RefCell<WrappedRows>>,
+    file_diff_rows: Rc<RefCell<WrappedRows>>,
+    diff_rows: Rc<RefCell<WrappedRows>>,
+    wrap: bool,
     // Draggable left-pane width shared between Files and Changes tabs
     left_w: f32,
     left_from: Option<f32>,
@@ -1547,6 +1557,10 @@ impl WorktreesPanel {
             change_files: Rc::new(RefCell::new(Vec::new())),
             diff_lines: Rc::new(RefCell::new(Vec::new())),
             active_diff_lang: Rc::new(RefCell::new(None)),
+            preview_rows: Rc::default(),
+            file_diff_rows: Rc::default(),
+            diff_rows: Rc::default(),
+            wrap: true,
             left_w: LEFT_PANE_W,
             left_from: None,
             left_moved: None,
@@ -1578,7 +1592,8 @@ impl WorktreesPanel {
         self.pending_action.take()
     }
 
-    /// Keeps the open sheet sized cleanly when the main window is resized.
+    /// Keeps the open sheet sized cleanly when the main window is resized, and long lines wrapped to its panes. The
+    /// window calls it after every frame.
     pub fn fit_to_window(&mut self, ui: &mut Ui) {
         if !self.view.is_open() {
             return;
@@ -1588,6 +1603,32 @@ impl WorktreesPanel {
         if size_to_window(ui, root) {
             self.set_left_width(ui, self.left_w);
         }
+        self.fit_lines(ui);
+    }
+
+    /// Wraps what is shown again where a pane, the zoom or the Wrap button changed.
+    fn fit_lines(&self, ui: &mut Ui) {
+        self.fit_preview(ui, false);
+        self.fit_file_diff(ui, false);
+        self.fit_diff(ui, false);
+    }
+
+    fn fit_preview(&self, ui: &mut Ui, changed: bool) {
+        let Some(w) = &self.widgets else { return };
+        let lines = self.preview_lines.borrow();
+        fit_list(ui, w.preview_list, &self.preview_rows, self.wrap, code_face(lines.len()), changed, |fit| wrap_code_lines(&lines, fit));
+    }
+
+    fn fit_file_diff(&self, ui: &mut Ui, changed: bool) {
+        let Some(w) = &self.widgets else { return };
+        let lines = self.file_diff_lines.borrow();
+        fit_list(ui, w.file_diff_list, &self.file_diff_rows, self.wrap, diff_face(), changed, |fit| wrap_patch_lines(&lines, fit));
+    }
+
+    fn fit_diff(&self, ui: &mut Ui, changed: bool) {
+        let Some(w) = &self.widgets else { return };
+        let lines = self.diff_lines.borrow();
+        fit_list(ui, w.diff_list, &self.diff_rows, self.wrap, diff_face(), changed, |fit| wrap_patch_lines(&lines, fit));
     }
 
     /// Moves the Files/Changes pane divider once per display frame while dragged.
@@ -1854,6 +1895,7 @@ impl WorktreesPanel {
         let (
             root,
             close,
+            wrap,
             refresh,
             new_worktree,
             tab_files,
@@ -1877,6 +1919,7 @@ impl WorktreesPanel {
         ) = (
             w.root,
             w.close,
+            w.wrap,
             w.refresh,
             w.new_worktree,
             w.tab_files,
@@ -1905,6 +1948,12 @@ impl WorktreesPanel {
             }
             UiEvent::Clicked(id) if id == close => {
                 self.close(ui);
+                true
+            }
+            UiEvent::Clicked(id) if id == wrap => {
+                self.wrap = !self.wrap;
+                show_wrap(ui, wrap, self.wrap, &self.palette);
+                self.fit_lines(ui);
                 true
             }
             UiEvent::Clicked(id) if id == refresh => {
@@ -2208,6 +2257,9 @@ impl WorktreesPanel {
         self.file_diff_lines.borrow_mut().clear();
         self.change_files.borrow_mut().clear();
         self.diff_lines.borrow_mut().clear();
+        for rows in [&self.preview_rows, &self.file_diff_rows, &self.diff_rows] {
+            rows.borrow_mut().clear();
+        }
         if let Some(w) = &mut self.widgets {
             w.clicks.clear();
         }
@@ -2241,6 +2293,8 @@ impl WorktreesPanel {
             self.change_files.clone(),
             self.diff_lines.clone(),
             self.active_diff_lang.clone(),
+            [&self.preview_rows, &self.file_diff_rows, &self.diff_rows].map(Rc::clone),
+            self.wrap,
         );
         let root = w.root;
         self.widgets = Some(w);
@@ -2300,6 +2354,7 @@ impl WorktreesPanel {
             }
         }
 
+        ui.set_visible(w.wrap, self.view.tab != ProjectTab::Worktrees);
         ui.set_visible(w.new_worktree, !self.view.not_git);
         ui.set_visible(w.files_body, self.view.tab == ProjectTab::Files);
         ui.set_visible(w.changes_body, self.view.tab == ProjectTab::Changes);
@@ -2640,7 +2695,7 @@ impl WorktreesPanel {
             *self.file_diff_lines.borrow_mut() = lines;
             ui.set_visible(w.preview_list, false);
             ui.set_visible(w.file_diff_list, true);
-            ui.set_virtual_count(w.file_diff_list, line_count);
+            self.fit_file_diff(ui, lines_changed);
             ui.refresh_virtual(w.file_diff_list);
             if lines_changed && line_count > 0 {
                 ui.scroll_to_row(w.file_diff_list, 0);
@@ -2675,7 +2730,7 @@ impl WorktreesPanel {
             *self.preview_lines.borrow_mut() = lines;
             ui.set_visible(w.file_diff_list, false);
             ui.set_visible(w.preview_list, true);
-            ui.set_virtual_count(w.preview_list, line_count);
+            self.fit_preview(ui, lines_changed);
             ui.refresh_virtual(w.preview_list);
             if lines_changed && line_count > 0 {
                 ui.scroll_to_row(w.preview_list, 0);
@@ -2774,7 +2829,7 @@ impl WorktreesPanel {
         let diff_changed = *self.diff_lines.borrow() != lines;
         let line_count = lines.len();
         *self.diff_lines.borrow_mut() = lines;
-        ui.set_virtual_count(w.diff_list, line_count);
+        self.fit_diff(ui, diff_changed);
         ui.refresh_virtual(w.diff_list);
         if diff_changed && line_count > 0 {
             ui.scroll_to_row(w.diff_list, 0);
@@ -2937,6 +2992,26 @@ fn divider(ui: &mut Ui, parent: Id, p: &Palette) {
     ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 }
 
+/// How the lines of a file of `total` lines are drawn: beside their numbers.
+pub(crate) fn code_face(total: usize) -> CodeFace {
+    CodeFace { font: mono_font(), size: CODE_SIZE, left: gutter_w(total) + CODE_LEFT }
+}
+
+fn diff_face() -> CodeFace {
+    CodeFace { font: mono_font(), size: CODE_SIZE, left: CODE_LEFT }
+}
+
+/// The column of the line numbers, as wide as the last one needs.
+fn gutter_w(total: usize) -> f32 {
+    if total >= 10_000 {
+        62.0
+    } else if total >= 1_000 {
+        54.0
+    } else {
+        44.0
+    }
+}
+
 fn mono_font() -> Font {
     static FONT: OnceLock<Font> = OnceLock::new();
     *FONT.get_or_init(|| {
@@ -3008,7 +3083,7 @@ pub(crate) fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) 
 
 pub(crate) fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
-        let data = Rc::new(RefCell::new(CodeLineData { num: None, spans: Vec::new(), gutter_w: 44.0 }));
+        let data = Rc::new(RefCell::new(CodeLineData { num: None, spans: Vec::new(), gutter_w: gutter_w(0) }));
         store.borrow_mut().insert(row, data.clone());
         let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let state = data.borrow();
@@ -3020,7 +3095,7 @@ pub(crate) fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
                 let x = (r.x + gw - num.width).max(r.x + 6.0 * z);
                 c.draw_text(num, x, baseline, p.muted);
             }
-            let mut x = r.x + gw + 12.0 * z;
+            let mut x = r.x + gw + CODE_LEFT * z;
             for (run, color) in &state.spans {
                 c.draw_text(run, x, baseline, *color);
                 x += run.width;
@@ -3032,39 +3107,30 @@ pub(crate) fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
 
 pub(crate) fn bind_code_row(
     lines: Rc<RefCell<Vec<String>>>,
+    rows: Rc<RefCell<WrappedRows>>,
     active_lang: Rc<RefCell<Option<SyntaxLang>>>,
     store: CodeRowStore,
     p: Palette,
 ) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
-        let rows = lines.borrow();
-        let total = rows.len();
-        let Some(line) = rows.get(index) else { return };
+        let mut wrapped = rows.borrow_mut();
+        let Some(piece) = wrapped.get(index).cloned() else { return };
+        let lines = lines.borrow();
+        let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
         let font = mono_font();
-        let num_str = format!("{}", index + 1);
-        let gutter_w = if total >= 10_000 {
-            62.0
-        } else if total >= 1_000 {
-            54.0
-        } else {
-            44.0
-        };
-        let spans = if line.is_empty() {
-            Vec::new()
-        } else if let Some(lang) = *active_lang.borrow() {
-            highlight_line(lang, line)
-                .into_iter()
-                .filter(|s| !s.text.is_empty())
-                .map(|s| (shape(font, CODE_SIZE, &s.text), token_color(s.kind, &p)))
-                .collect()
-        } else {
-            vec![(shape(font, CODE_SIZE, line), p.body)]
-        };
+        let lang = *active_lang.borrow();
+        let tokens = wrapped.tokens(piece.source_index, lang, || line.clone());
+        let rest = if lang.is_some() { p.muted } else { p.body };
         let mut state = data.borrow_mut();
-        state.num = Some(shape(font, CODE_SIZE, &num_str));
-        state.spans = spans;
-        state.gutter_w = gutter_w;
+        // A row that goes on with the line above has no number.
+        state.num = piece.line_no.map(|n| shape(font, CODE_SIZE, &n.to_string()));
+        state.spans = piece
+            .pieces(&tokens)
+            .into_iter()
+            .map(|(text, kind)| (shape(font, CODE_SIZE, text), kind.map_or(rest, |k| token_color(k, &p))))
+            .collect();
+        state.gutter_w = gutter_w(lines.len());
         drop(state);
         if let Some(&paint_id) = ui.nodes[row].children.first() {
             ui.mark_dirty(paint_id);
@@ -3134,7 +3200,7 @@ fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
             }
             let font = mono_font();
             let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
-            let mut x = r.x + 12.0 * crate::theme::zoom();
+            let mut x = r.x + CODE_LEFT * crate::theme::zoom();
             if let Some((ref run, color)) = state.prefix {
                 c.draw_text(run, x, baseline, color);
                 x += run.width;
@@ -3150,50 +3216,39 @@ fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
 
 fn bind_diff_row(
     lines: Rc<RefCell<Vec<PatchLine>>>,
+    rows: Rc<RefCell<WrappedRows>>,
     active_lang: Rc<RefCell<Option<SyntaxLang>>>,
     store: DiffRowStore,
     p: Palette,
 ) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
-        let rows = lines.borrow();
-        let Some(line) = rows.get(index) else { return };
+        let mut wrapped = rows.borrow_mut();
+        let Some(piece) = wrapped.get(index).cloned() else { return };
+        let lines = lines.borrow();
+        let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
         let font = mono_font();
-        let display = cap_code_line(&line.display());
-        let (prefix, spans) = match line.kind {
-            LineKind::Added | LineKind::Removed | LineKind::Context => {
-                let (prefix_str, rest, prefix_color) = match line.kind {
-                    LineKind::Added if display.starts_with('+') => (Some("+"), &display[1..], p.green),
-                    LineKind::Removed if display.starts_with('-') => (Some("-"), &display[1..], p.red),
-                    LineKind::Context if display.starts_with(' ') => (Some(" "), &display[1..], p.muted),
-                    _ => (None, display.as_str(), p.muted),
-                };
-                let prefix = prefix_str.map(|s| (shape(font, CODE_SIZE, s), prefix_color));
-                let spans = if rest.is_empty() {
-                    Vec::new()
-                } else if let Some(lang) = *active_lang.borrow() {
-                    highlight_line(lang, rest)
-                        .into_iter()
-                        .filter(|s| !s.text.is_empty())
-                        .map(|s| (shape(font, CODE_SIZE, &s.text), token_color(s.kind, &p)))
-                        .collect()
-                } else {
-                    let fallback_ink = match line.kind {
-                        LineKind::Added => p.green,
-                        LineKind::Removed => p.red,
-                        _ => p.body,
-                    };
-                    vec![(shape(font, CODE_SIZE, rest), fallback_ink)]
-                };
-                (prefix, spans)
-            }
-            LineKind::Hunk => (None, vec![(shape(font, CODE_SIZE, &display), p.google)]),
-            LineKind::FileHeader | LineKind::Note => (None, vec![(shape(font, CODE_SIZE, &display), p.muted)]),
+        let sign = line.prefix();
+        let lang = active_lang.borrow().filter(|_| line.is_code());
+        let tokens = wrapped.tokens(piece.source_index, lang, || line.code());
+        let ink = match line.kind {
+            LineKind::Added => p.green,
+            LineKind::Removed => p.red,
+            LineKind::Context => p.body,
+            LineKind::Hunk => p.google,
+            LineKind::FileHeader | LineKind::Note => p.muted,
         };
+        // In a highlighted line only the mark of a line cut short has no colour of its own.
+        let rest = if lang.is_some() { p.muted } else { ink };
         let mut state = data.borrow_mut();
         state.kind = line.kind;
-        state.prefix = prefix;
-        state.spans = spans;
+        // The rows below the first leave the sign's place empty, so the code stays in its column.
+        state.prefix = sign.map(|s| (shape(font, CODE_SIZE, if piece.continuation { " " } else { s }), ink));
+        state.spans = piece
+            .pieces(&tokens)
+            .into_iter()
+            .map(|(text, kind)| (shape(font, CODE_SIZE, text), kind.map_or(rest, |k| token_color(k, &p))))
+            .collect();
         drop(state);
         if let Some(&paint_id) = ui.nodes[row].children.first() {
             ui.mark_dirty(paint_id);
@@ -3216,6 +3271,7 @@ fn build_tab_btn(ui: &mut Ui, parent: Id, text: &str, name: &str, p: &Palette) -
     id
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     ui: &mut Ui,
     p: &Palette,
@@ -3226,6 +3282,8 @@ fn build(
     change_files: Rc<RefCell<Vec<FileChange>>>,
     diff_lines: Rc<RefCell<Vec<PatchLine>>>,
     active_diff_lang: Rc<RefCell<Option<SyntaxLang>>>,
+    [preview_rows, file_diff_rows, diff_rows]: [Rc<RefCell<WrappedRows>>; 3],
+    wrap: bool,
 ) -> Widgets {
     let f = fonts();
     let mut overlay = modal_overlay();
@@ -3257,6 +3315,10 @@ fn build(
         Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End),
         Style::new().w(Len::Fill(1.0)),
     );
+
+    // Left of the tabs, so they stay where they are when it goes.
+    let wrap_style = Style::new().h(Len::Px(CONTROL_H_SM)).pad(8.0, 0.0, 8.0, 0.0).radius(RADII.control);
+    let wrap = wrap_button(ui, header, TEXT_SECONDARY, wrap_style, wrap, p);
 
     // Segmented tabs: Files | Changes (N) | Worktrees (N)
     let tab_track = ui.row(
@@ -3481,7 +3543,7 @@ fn build(
         0,
         LINE_ROW_H,
         make_code_row(*p, code_store.clone()),
-        bind_code_row(preview_lines, active_file_lang.clone(), code_store, *p),
+        bind_code_row(preview_lines, preview_rows, active_file_lang.clone(), code_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(preview_list, "File preview");
@@ -3491,7 +3553,7 @@ fn build(
         0,
         LINE_ROW_H,
         make_diff_row(*p, file_diff_store.clone()),
-        bind_diff_row(file_diff_lines, active_file_lang, file_diff_store, *p),
+        bind_diff_row(file_diff_lines, file_diff_rows, active_file_lang, file_diff_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(file_diff_list, "Inline file diff");
@@ -3598,7 +3660,7 @@ fn build(
         0,
         LINE_ROW_H,
         make_diff_row(*p, diff_store.clone()),
-        bind_diff_row(diff_lines, active_diff_lang, diff_store, *p),
+        bind_diff_row(diff_lines, diff_rows, active_diff_lang, diff_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(diff_list, "Unified diff preview");
@@ -3613,6 +3675,7 @@ fn build(
         tab_files,
         tab_changes,
         tab_worktrees,
+        wrap,
         refresh,
         new_worktree,
         close,
@@ -4028,6 +4091,98 @@ mod tests {
             },
         );
         assert!(view.set_tab(ProjectTab::Changes).is_none());
+    }
+
+    /// Long lines ran out of the sheet at the right, in all three places that show lines.
+    #[test]
+    fn long_lines_wrap_in_the_file_its_diff_and_the_changes() {
+        const FILE: &str = "src/long.rs";
+        fn long() -> String {
+            let words: Vec<String> = (0..60).map(|i| format!("word_{i:02}")).collect();
+            format!("    let all = \"{}\";", words.join(", "))
+        }
+        fn fake_runner(job: WorktreeJob) -> WorktreeAnswer {
+            let patch = || Ok(format!("@@ -1 +1,2 @@\n fn it() {{\n+{}\n", long()));
+            match job {
+                WorktreeJob::List { .. } => WorktreeAnswer::Listed(Ok(ProjectWorktrees {
+                    default_branch: Some("main".into()),
+                    main_dirty: Some(0),
+                    worktrees: Vec::new(),
+                })),
+                WorktreeJob::ListFiles { checkout } => {
+                    WorktreeAnswer::FilesListed { checkout, result: listed(vec![entry(FILE, Some(FileStatus::Modified), false)]) }
+                }
+                WorktreeJob::ReadFile { checkout, rel } => {
+                    let text = Some(format!("fn it() {{\n{}\n}}\n", long()));
+                    let result = Ok(FilePreview { path: rel.clone(), text, binary: false, sensitive: false, truncated: false, size: 20 });
+                    WorktreeAnswer::FileRead { checkout, rel, result }
+                }
+                WorktreeJob::LoadFileDiff { checkout, rel, .. } => WorktreeAnswer::FileDiffLoaded { checkout, rel, result: patch() },
+                WorktreeJob::LoadChanges { checkout } => {
+                    let files = vec![FileChange { path: FILE.into(), added: Some(1), removed: Some(0) }];
+                    let changes = SessionChanges { fork_point: "abc".into(), files, commits: Vec::new() };
+                    let loaded = LoadedChanges { checkout: checkout.clone(), branch: Some("main".into()), base: "main".into(), changes };
+                    WorktreeAnswer::ChangesLoaded { checkout, result: Ok(loaded) }
+                }
+                WorktreeJob::LoadPatch { checkout, rel, .. } => WorktreeAnswer::PatchLoaded { checkout, rel, result: patch() },
+                other => panic!("nobody asked for {other:?}"),
+            }
+        }
+        /// Until everything is read and the window has drawn it.
+        fn settle(ui: &mut Ui, panel: &mut WorktreesPanel) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while panel.is_waiting() {
+                assert!(Instant::now() < deadline, "the worker answered");
+                if !panel.poll(ui) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            ui.layout();
+            panel.fit_to_window(ui);
+            ui.layout();
+        }
+
+        let mut ui = Ui::new(theme_for(&DARK));
+        ui.size = (1020.0, 640.0);
+        let mut panel = WorktreesPanel::with_runner(DARK, test_paths(), fake_runner);
+        let root = PathBuf::from("D:/code/no-such-demo");
+        let browse = BrowseCheckout::main(root.clone());
+        panel.open_files(&mut ui, "demo".into(), root, Vec::new(), Vec::new(), browse, Some(FILE.into()));
+        settle(&mut ui, &mut panel);
+        let (wrap, diff, changes, worktrees, sheet, lists) = {
+            let w = panel.widgets.as_ref().unwrap();
+            (w.wrap, w.preview_mode_diff, w.tab_changes, w.tab_worktrees, w.root, [w.preview_list, w.file_diff_list, w.diff_list])
+        };
+        let stores = [panel.preview_rows.clone(), panel.file_diff_rows.clone(), panel.diff_rows.clone()];
+        let wraps = |ui: &Ui, i: usize| {
+            let rows = stores[i].borrow();
+            let face = if i == 0 { code_face(3) } else { diff_face() };
+            let (list, of_long) = (ui.nodes[lists[i]].rect, rows.rows().iter().filter(|r| r.source_index == if i == 0 { 1 } else { 2 }).count());
+            assert!(of_long > 1, "{:?}", rows.rows());
+            assert!(rows.reach(face, i > 0) <= list.w, "{} in {list:?}", rows.reach(face, i > 0));
+        };
+
+        wraps(&ui, 0);
+        let numbers: Vec<Option<usize>> = stores[0].borrow().rows().iter().map(|r| r.line_no).collect();
+        assert_eq!((numbers[..3].to_vec(), numbers.last()), (vec![Some(1), Some(2), None], Some(&Some(3))), "the rest of a line has no number");
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(diff)));
+        settle(&mut ui, &mut panel);
+        wraps(&ui, 1);
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(changes)));
+        settle(&mut ui, &mut panel);
+        wraps(&ui, 2);
+
+        // One button for all three, in the sheet's header.
+        let (button, sheet) = (ui.nodes[wrap].rect, ui.nodes[sheet].rect);
+        assert!(ui.nodes[wrap].visible && button.w > 30.0 && button.x > sheet.x && button.right() < sheet.right(), "{button:?} in {sheet:?}");
+        assert_eq!(ui.name(wrap), Some("Wrap long lines, on"));
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(wrap)));
+        assert_eq!(stores.each_ref().map(|s| s.borrow().rows().len()), [3, 3, 3], "a row for each line");
+        assert_eq!(ui.name(wrap), Some("Wrap long lines, off"));
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(wrap)));
+        wraps(&ui, 2);
+        assert!(panel.handle(&mut ui, UiEvent::Clicked(worktrees)));
+        assert!(!ui.nodes[wrap].visible, "the list of worktrees has no lines to wrap");
     }
 
     #[test]

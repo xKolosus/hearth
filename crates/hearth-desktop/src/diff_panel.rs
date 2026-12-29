@@ -10,8 +10,8 @@ use crate::theme::{TEXT_TITLE, TEXT_UI, TEXT_SECONDARY};
 use crate::diff_jobs::{run, run_revert, Answer, DiffWorker, Job, Request, RevertAnswer, RevertJob};
 use crate::pickers::{PickItem, PickerOutcome, Pickers};
 use crate::diff_view::{CommitFilter, Counts, DiffTarget, DiffView, Files, Patch};
-use crate::patch_lines::{LineKind, PatchLine};
-use crate::syntax::{detect_language, highlight_line, token_color, SyntaxLang};
+use crate::patch_lines::{fit_list, show_wrap, wrap_button, wrap_patch_lines, CodeFace, LineKind, PatchLine, WrappedRows};
+use crate::syntax::{detect_language, token_color, SyntaxLang};
 use crate::theme::{btn, fonts, ghost_btn, Palette, RADII};
 use hearth_core::git::{FileChange, Reverted, Unsaved};
 use hyperpane::canvas::{Canvas, Color, Rect};
@@ -37,6 +37,8 @@ const PATCH_MIN: f32 = 360.0;
 const FILTER_W: f32 = 380.0;
 const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
+/// What a patch line keeps free at its left.
+const LINE_LEFT: f32 = 12.0;
 /// Diff lines: code at the secondary size keeps long patches dense.
 const PATCH_SIZE: f32 = TEXT_SECONDARY;
 /// The file list above the patch: at most so many rows, the rest scrolls.
@@ -97,7 +99,8 @@ impl RevertBar {
 /// Pre-shaped syntax-colored payload for one pooled patch row canvas.
 struct LineRowData {
     kind: LineKind,
-    selected: bool,
+    /// The list's own fill under a selected row. The list gives it to one row only, and a wrapped line has several.
+    selected: Option<Color>,
     prefix: Option<(TextRun, Color)>,
     spans: Vec<(TextRun, Color)>,
 }
@@ -116,6 +119,7 @@ struct Widgets {
     subtitle: Id,
     close: Id,
     filter_slot: Id,
+    wrap: Id,
     /// The filter drop-down, rebuilt when the commits change (a Choice keeps the options it was made with).
     filter: Option<Id>,
     filter_labels: Vec<String>,
@@ -158,7 +162,11 @@ pub struct DiffPanel {
     /// The rows the two lists draw, shared with their row binders.
     files: Rc<RefCell<Vec<FileChange>>>,
     lines: Rc<RefCell<Vec<PatchLine>>>,
+    /// The patch list's rows: more than there are lines while long ones are wrapped.
+    rows: Rc<RefCell<WrappedRows>>,
+    wrap: bool,
     active_lang: Rc<RefCell<SyntaxLang>>,
+    /// The pinned line, counted in `lines`.
     selected_line: Rc<RefCell<Option<usize>>>,
     pending_action: Option<DiffAction>,
     /// The turn filter's list (the app's shared picker, over the dialog).
@@ -195,6 +203,8 @@ impl DiffPanel {
             widgets: None,
             files: Rc::new(RefCell::new(Vec::new())),
             lines: Rc::new(RefCell::new(Vec::new())),
+            rows: Rc::default(),
+            wrap: true,
             active_lang: Rc::new(RefCell::new(SyntaxLang::Fallback)),
             selected_line: Rc::new(RefCell::new(None)),
             pending_action: None,
@@ -207,9 +217,35 @@ impl DiffPanel {
         }
     }
 
-    /// A key for the turn filter's open list (Up, Down, Enter, Home, End). True when it took the key.
+    /// A key for the turn filter's open list (Up, Down, Enter, Home, End), or stepping whole source lines in a wrapped
+    /// patch list so arrow keys never stall inside continuation rows. True when it took the key.
     pub fn picker_key(&mut self, ui: &mut Ui, key: hyperpane::widgets::Key) -> bool {
-        self.pickers.key(ui, key)
+        if self.pickers.key(ui, key) {
+            return true;
+        }
+        let Some(patch_list) = self.widgets.as_ref().map(|w| w.patch_list) else { return false };
+        if ui.focused != Some(patch_list) || !self.wrap {
+            return false;
+        }
+        let step: isize = match key {
+            hyperpane::widgets::Key::Down => 1,
+            hyperpane::widgets::Key::Up => -1,
+            _ => return false,
+        };
+        let total_lines = self.lines.borrow().len();
+        if total_lines == 0 {
+            return false;
+        }
+        let next_line = match (*self.selected_line.borrow(), step) {
+            (None, 1) => 0,
+            (None, _) => total_lines - 1,
+            (Some(i), 1) => (i + 1).min(total_lines - 1),
+            (Some(i), _) => i.saturating_sub(1),
+        };
+        let target_row = self.rows.borrow().row_at((next_line, 0));
+        ui.select_row(patch_list, Some(target_row));
+        self.set_selected_line(ui, Some(next_line));
+        true
     }
 
     /// Closes the turn filter's list if it is open.
@@ -217,8 +253,10 @@ impl DiffPanel {
         self.pickers.close(ui);
     }
 
-    /// Closes the turn filter's list when another overlay opened above it.
+    /// Closes the turn filter's list when another overlay opened above it. The window calls this after everything it
+    /// does and after every frame, so here the patch also follows the width it was given.
     pub fn close_picker_if_covered(&mut self, ui: &mut Ui) -> bool {
+        self.fit_patch(ui, false);
         self.pickers.close_if_covered(ui)
     }
 
@@ -308,6 +346,13 @@ impl DiffPanel {
         let style = &mut ui.nodes[w.file_list].style;
         (style.w, style.h) = (Len::Fill(1.0), Len::Px(rows as f32 * FILE_ROW_H));
         ui.mark_dirty(w.file_list);
+    }
+
+    /// Wraps the patch to its pane again when its lines `changed`, or the pane, the zoom or the Wrap button did.
+    fn fit_patch(&self, ui: &mut Ui, changed: bool) {
+        let Some(w) = &self.widgets else { return };
+        let face = CodeFace { font: patch_font(), size: PATCH_SIZE, left: LINE_LEFT };
+        fit_list(ui, w.patch_list, &self.rows, self.wrap, face, changed, |fit| wrap_patch_lines(&self.lines.borrow(), fit));
     }
 
     fn fit_filter(&self, ui: &mut Ui) {
@@ -537,7 +582,7 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
-        let (all_files, large) = (w.all_files, w.large);
+        let (all_files, large, wrap) = (w.all_files, w.large, w.wrap);
         let (revert_act, revert_close) = (w.revert_act, w.revert_close);
         match self.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(id) if Some(id) == filter => {
@@ -566,6 +611,11 @@ impl DiffPanel {
                 } else {
                     self.close(ui);
                 }
+            }
+            UiEvent::Clicked(id) if id == wrap => {
+                self.wrap = !self.wrap;
+                show_wrap(ui, wrap, self.wrap, &self.palette);
+                self.fit_patch(ui, false);
             }
             UiEvent::Clicked(id) if id == all_files => self.pending_action = Some(DiffAction::ShowFiles),
             UiEvent::Clicked(id) if id == close => self.close(ui),
@@ -604,7 +654,8 @@ impl DiffPanel {
                 }
             }
             UiEvent::Changed(id) if id == patch_list => {
-                self.set_selected_line(ui, ui.virtual_selected(patch_list));
+                let line = ui.virtual_selected(patch_list).and_then(|row| self.rows.borrow().source_of(row));
+                self.set_selected_line(ui, line);
             }
             UiEvent::Changed(id) if id == review_field => {}
             UiEvent::Submit(id) if id == patch_list || id == file_list => {}
@@ -648,6 +699,7 @@ impl DiffPanel {
         self.worker.cancel();
         self.files.borrow_mut().clear();
         self.lines.borrow_mut().clear();
+        self.rows.borrow_mut().clear();
         *self.active_lang.borrow_mut() = SyntaxLang::Fallback;
         *self.selected_line.borrow_mut() = None;
         if let Some(w) = &self.widgets {
@@ -666,6 +718,8 @@ impl DiffPanel {
             &self.palette,
             self.files.clone(),
             self.lines.clone(),
+            self.rows.clone(),
+            self.wrap,
             self.active_lang.clone(),
             self.selected_line.clone(),
         );
@@ -700,6 +754,7 @@ impl DiffPanel {
         ui.set_visible(w.notice, notice.is_some());
         ui.set_visible(w.body, notice.is_none());
 
+        let Some(w) = self.widgets.as_ref() else { return };
         let files = match self.view.files() {
             Files::Ready(files) => files.clone(),
             Files::Loading | Files::Failed(_) => Vec::new(),
@@ -729,11 +784,12 @@ impl DiffPanel {
             *self.selected_line.borrow_mut() = None;
             ui.select_row(w.patch_list, None);
         }
+        let changed = *self.lines.borrow() != lines;
         *self.lines.borrow_mut() = lines;
         if self.selected_line.borrow().is_some_and(|i| i >= line_count) {
             *self.selected_line.borrow_mut() = None;
         }
-        ui.set_virtual_count(w.patch_list, line_count);
+        self.fit_patch(ui, changed);
         ui.refresh_virtual(w.patch_list);
         if !matches!(self.view.patch(), Patch::Ready(_)) {
             // A new patch starts at its top with no pinned line; "Show all" keeps the place.
@@ -814,11 +870,14 @@ fn rebuild_filter(ui: &mut Ui, w: &mut Widgets, pickers: &mut Pickers, labels: V
     w.filter_labels = labels;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     ui: &mut Ui,
     p: &Palette,
     files: Rc<RefCell<Vec<FileChange>>>,
     lines: Rc<RefCell<Vec<PatchLine>>>,
+    rows: Rc<RefCell<WrappedRows>>,
+    wrap: bool,
     active_lang: Rc<RefCell<SyntaxLang>>,
     selected_line: Rc<RefCell<Option<usize>>>,
 ) -> Widgets {
@@ -860,6 +919,8 @@ fn build(
     );
     let turn_word = ui.text(filter_row, Label::new("Turn", f.sans_med, TEXT_UI, p.muted), Style::new());
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
+    let wrap_style = Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control);
+    let wrap = wrap_button(ui, filter_row, TEXT_UI, wrap_style, wrap, p);
     divider(ui, content, p);
 
     let revert_bar = ui.row(
@@ -903,7 +964,7 @@ fn build(
         0,
         LINE_ROW_H,
         make_line_row(*p, row_store.clone()),
-        bind_line_row(lines, active_lang, selected_line, row_store, *p),
+        bind_line_row(lines, rows, active_lang, selected_line, row_store, *p),
         Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(patch_list, "Patch");
@@ -964,7 +1025,7 @@ fn build(
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root, content, title, all_files, large, files_line, turn_word, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
+        root, content, title, all_files, large, files_line, turn_word, subtitle, close, filter_slot, wrap, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
         revert_bar, revert_text, revert_act, revert_close,
     }
@@ -1015,7 +1076,7 @@ fn make_line_row(p: Palette, store: RowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
         let data = Rc::new(RefCell::new(LineRowData {
             kind: LineKind::Context,
-            selected: false,
+            selected: None,
             prefix: None,
             spans: Vec::new(),
         }));
@@ -1029,16 +1090,19 @@ fn make_line_row(p: Palette, store: RowStore) -> RowMake {
                 LineKind::FileHeader => Some(p.surface_alt),
                 LineKind::Context | LineKind::Note => None,
             };
+            if let Some(under) = state.selected {
+                c.fill_rect(r, under);
+            }
             if let Some(bg) = fill {
                 c.fill_rect(r, bg);
             }
-            if state.selected {
+            if state.selected.is_some() {
                 c.fill_rect(r, p.selection.alpha(150));
                 c.fill_rect(Rect::new(r.x, r.y, 3.0 * crate::theme::zoom(), r.h), p.accent);
             }
             let font = patch_font();
             let baseline = r.y + (r.h - font.line_height(PATCH_SIZE)) * 0.5 + font.ascent(PATCH_SIZE);
-            let mut x = r.x + 12.0 * crate::theme::zoom();
+            let mut x = r.x + LINE_LEFT * crate::theme::zoom();
             if let Some((ref run, color)) = state.prefix {
                 c.draw_text(run, x, baseline, color);
                 x += run.width;
@@ -1054,44 +1118,34 @@ fn make_line_row(p: Palette, store: RowStore) -> RowMake {
 
 fn bind_line_row(
     lines: Rc<RefCell<Vec<PatchLine>>>,
+    rows: Rc<RefCell<WrappedRows>>,
     active_lang: Rc<RefCell<SyntaxLang>>,
     selected_line: Rc<RefCell<Option<usize>>>,
     store: RowStore,
     p: Palette,
 ) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
-        let rows = lines.borrow();
-        let Some(line) = rows.get(index) else { return };
+        let mut wrapped = rows.borrow_mut();
+        let Some(piece) = wrapped.get(index).cloned() else { return };
+        let lines = lines.borrow();
+        let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
-        let display = line.display();
         let font = patch_font();
-        let (prefix, spans) = match line.kind {
-            LineKind::Added | LineKind::Removed | LineKind::Context => {
-                let (prefix_str, rest, prefix_color) = match line.kind {
-                    LineKind::Added if display.starts_with('+') => (Some("+"), &display[1..], p.green),
-                    LineKind::Removed if display.starts_with('-') => (Some("-"), &display[1..], p.red),
-                    LineKind::Context if display.starts_with(' ') => (Some(" "), &display[1..], p.muted),
-                    _ => (None, display.as_str(), p.muted),
-                };
-                let prefix = prefix_str.map(|s| (shape(font, PATCH_SIZE, s), prefix_color));
-                let lang = *active_lang.borrow();
-                let spans = highlight_line(lang, rest)
-                    .into_iter()
-                    .filter(|s| !s.text.is_empty())
-                    .map(|s| (shape(font, PATCH_SIZE, &s.text), token_color(s.kind, &p)))
-                    .collect();
-                (prefix, spans)
-            }
-            LineKind::Hunk | LineKind::FileHeader | LineKind::Note => {
-                let (ink, _) = line_colors(line.kind, &p);
-                (None, vec![(shape(font, PATCH_SIZE, &display), ink)])
-            }
-        };
+        let sign = line.prefix();
+        // What git says is not highlighted: it has one ink. In code only the mark of a line cut short has no colour.
+        let lang = line.is_code().then(|| *active_lang.borrow());
+        let ink = if line.is_code() { p.muted } else { line_colors(line.kind, &p).0 };
+        let tokens = wrapped.tokens(piece.source_index, lang, || line.code());
         let mut state = data.borrow_mut();
         state.kind = line.kind;
-        state.selected = *selected_line.borrow() == Some(index);
-        state.prefix = prefix;
-        state.spans = spans;
+        state.selected = (*selected_line.borrow() == Some(piece.source_index)).then_some(ui.theme.selection);
+        // The rows below the first leave the sign's place empty, so the code stays in its column.
+        state.prefix = sign.map(|s| (shape(font, PATCH_SIZE, if piece.continuation { " " } else { s }), line_colors(line.kind, &p).0));
+        state.spans = piece
+            .pieces(&tokens)
+            .into_iter()
+            .map(|(text, kind)| (shape(font, PATCH_SIZE, text), kind.map_or(ink, |k| token_color(k, &p))))
+            .collect();
         drop(state);
         if let Some(&paint_id) = ui.nodes[row].children.first() {
             ui.mark_dirty(paint_id);

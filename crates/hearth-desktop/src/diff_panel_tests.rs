@@ -1,5 +1,6 @@
 use super::*;
 use crate::diff_jobs::{Loaded, Problem};
+use crate::patch_lines::WrappedCodeLine;
 use crate::theme::{theme_for, DARK};
 use hearth_core::git::{Commit, SessionChanges};
 use std::time::{Duration, Instant};
@@ -210,7 +211,8 @@ fn the_header_fits_in_the_narrowest_tab_with_both_buttons() {
     settle(&mut ui, &mut panel);
     ui.layout();
     let (outer, w) = (ui.nodes[slot].rect, widgets(&panel));
-    for id in [w.subtitle, w.all_files, w.large] {
+    assert!(ui.nodes[w.filter.unwrap()].rect.w > 150.0, "the choice of turns keeps its room");
+    for id in [w.subtitle, w.all_files, w.large, w.filter.unwrap(), w.wrap] {
         let r = ui.nodes[id].rect;
         assert!(r.w > 30.0 && r.x >= outer.x && r.right() <= outer.right(), "{:?}: {r:?} in {outer:?}", ui.nodes[id].text());
     }
@@ -421,4 +423,144 @@ fn the_file_lists_edge_resizes_it_and_the_width_is_kept_for_next_time() {
     assert!(panel.handle(&mut ui, UiEvent::Clicked(edge)));
     ui.layout();
     assert_eq!(ui.nodes[list].rect.w, 300.0);
+}
+
+/// The patch's fourth line is far longer than any panel is wide.
+fn wordy_git(job: Job) -> Answer {
+    match job {
+        Job::Patch { file, .. } => {
+            let words: Vec<String> = (0..60).map(|i| format!("word_{i:02}")).collect();
+            let words = words.join(", ");
+            Answer::Patch(Ok(format!("diff --git a/{0} b/{0}\n@@ -1 +1,2 @@\n-old\n+let all = \"{words}\";\n+end", file.display())))
+        }
+        other => fake_git(other),
+    }
+}
+const LONG: usize = 3;
+
+/// The changes with a long line, in a tab `width` wide.
+fn wordy_tab(width: f32) -> (Ui, Id, DiffPanel) {
+    let mut ui = Ui::new(theme_for(&DARK));
+    ui.size = (1420.0, 860.0);
+    let root = ui.root;
+    let slot = ui.column(root, Style::new().size(width, 560.0));
+    let mut panel = DiffPanel::with_runner(DARK, wordy_git);
+    panel.open_beside(&mut ui, target("D:/code/demo"), slot);
+    settle(&mut ui, &mut panel);
+    frame(&mut ui, &mut panel);
+    (ui, slot, panel)
+}
+
+/// What the window does around a frame.
+fn frame(ui: &mut Ui, panel: &mut DiffPanel) {
+    ui.layout();
+    panel.close_picker_if_covered(ui);
+    ui.layout();
+}
+
+/// The rows on screen, each inside the list, which counts as many.
+fn fitting_rows(ui: &Ui, panel: &DiffPanel) -> Vec<WrappedCodeLine> {
+    let list = &ui.nodes[widgets(panel).patch_list];
+    let rows = panel.rows.borrow();
+    let face = CodeFace { font: patch_font(), size: PATCH_SIZE, left: LINE_LEFT };
+    assert!(rows.reach(face, true) <= list.rect.w, "{} in {:?}", rows.reach(face, true), list.rect);
+    let Kind::List { virt: Some(v), .. } = &list.kind else { panic!("a virtual list") };
+    assert_eq!(v.count, rows.rows().len());
+    rows.rows().to_vec()
+}
+
+fn rows_of(rows: &[WrappedCodeLine], line: usize) -> Vec<usize> {
+    (0..rows.len()).filter(|&i| rows[i].source_index == line).collect()
+}
+
+/// In the tab a long line ran out at the right, and there was no way to read the rest.
+#[test]
+fn a_long_line_wraps_in_the_tab_and_a_press_on_any_of_its_rows_pins_all_of_it() {
+    let (mut ui, _, mut panel) = wordy_tab(420.0);
+    let rows = fitting_rows(&ui, &panel);
+    let long = rows_of(&rows, LONG);
+    assert!(long.len() > 3, "{rows:?}");
+    assert_eq!(long.iter().map(|&i| rows[i].text.as_str()).collect::<String>(), panel.lines.borrow()[LONG].text[1..], "nothing is lost");
+    assert!(!rows[long[0]].continuation && long[1..].iter().all(|&i| rows[i].continuation));
+
+    let (list, hint, send) = {
+        let w = widgets(&panel);
+        (w.patch_list, w.review_hint, w.send_review)
+    };
+    ui.select_row(list, Some(long[2]));
+    assert!(panel.handle(&mut ui, UiEvent::Changed(list)));
+    assert_eq!(*panel.selected_line.borrow(), Some(LONG));
+    assert!(ui.nodes[hint].text().contains("Line 4 selected"), "{}", ui.nodes[hint].text());
+    ui.select_row(list, Some(long.last().unwrap() + 1));
+    assert!(panel.handle(&mut ui, UiEvent::Changed(list)));
+    assert_eq!(*panel.selected_line.borrow(), Some(LONG + 1), "the line below is the next one");
+
+    ui.select_row(list, Some(long[1]));
+    assert!(panel.handle(&mut ui, UiEvent::Changed(list)));
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(send)));
+    let Some(DiffAction::SendReview { prompt }) = panel.take_action() else { panic!("a comment is sent") };
+    assert!(prompt.contains(&format!("Selected line (4): `{}`", panel.lines.borrow()[LONG].text)), "{prompt}");
+}
+
+#[test]
+fn the_wrap_button_turns_it_off_and_on_and_keeps_the_file_and_the_pinned_line() {
+    let (mut ui, _, mut panel) = wordy_tab(420.0);
+    let (list, wrap) = (widgets(&panel).patch_list, widgets(&panel).wrap);
+    assert_eq!(ui.name(wrap), Some("Wrap long lines, on"));
+    let row = rows_of(&fitting_rows(&ui, &panel), LONG)[2];
+    ui.select_row(list, Some(row));
+    assert!(panel.handle(&mut ui, UiEvent::Changed(list)));
+    let file = panel.chosen_path();
+
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(wrap)));
+    assert_eq!(panel.rows.borrow().rows().len(), panel.lines.borrow().len(), "a row for each line, at once");
+    assert_eq!((ui.virtual_selected(list), ui.name(wrap)), (Some(LONG), Some("Wrap long lines, off")));
+    frame(&mut ui, &mut panel);
+    assert_eq!(panel.rows.borrow().rows().len(), panel.lines.borrow().len());
+
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(wrap)));
+    let long = rows_of(&fitting_rows(&ui, &panel), LONG);
+    assert!(long.len() > 3 && long.contains(&ui.virtual_selected(list).unwrap()));
+    assert_eq!((*panel.selected_line.borrow(), panel.chosen_path()), (Some(LONG), file));
+    assert!(!panel.is_waiting(), "git is not asked again");
+}
+
+#[test]
+fn the_patch_wraps_again_when_its_pane_changes() {
+    let (mut ui, slot, mut panel) = wordy_tab(420.0);
+    let count = |ui: &Ui, panel: &DiffPanel| rows_of(&fitting_rows(ui, panel), LONG).len();
+    let first = count(&ui, &panel);
+    let resize = |ui: &mut Ui, panel: &mut DiffPanel, width: f32| {
+        ui.nodes[slot].style.w = Len::Px(width);
+        ui.mark_dirty(slot);
+        frame(ui, panel);
+        count(ui, panel)
+    };
+    assert!(resize(&mut ui, &mut panel, 800.0) < first);
+    assert!(resize(&mut ui, &mut panel, 360.0) > first);
+    assert_eq!(resize(&mut ui, &mut panel, 420.0), first);
+
+    // Large over the window there is more room, and back in the tab it is as it was.
+    let large = widgets(&panel).large;
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(large)));
+    frame(&mut ui, &mut panel);
+    assert!(panel.is_large() && count(&ui, &panel) < first);
+    panel.close(&mut ui);
+    frame(&mut ui, &mut panel);
+    assert_eq!(count(&ui, &panel), first);
+}
+
+#[test]
+fn wrapped_rows_fit_at_every_zoom() {
+    let (mut ui, _, mut panel) = wordy_tab(360.0);
+    let mut pass = crate::zoom::ZoomPass::default();
+    for zoom in [0.8, 1.0, 1.25, 1.5] {
+        crate::theme::set_zoom(zoom);
+        crate::zoom::apply_text_scale(&mut ui, 1.0);
+        pass.sync(&mut ui);
+        frame(&mut ui, &mut panel);
+        assert!(rows_of(&fitting_rows(&ui, &panel), LONG).len() > 3, "at {zoom}");
+    }
+    crate::theme::set_zoom(1.0);
+    crate::zoom::apply_text_scale(&mut ui, 1.0);
 }
