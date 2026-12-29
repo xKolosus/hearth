@@ -115,6 +115,8 @@ fn ask_with(holder: &str, kind: JobKind, command: &str, pid: u32, client_token: 
 fn strict_ask(holder: &str, command: &str) -> Request {
     let Request::RequestSlot { mut ask } = ask(holder, JobKind::Test, command) else { unreachable!() };
     ask.strict = true;
+    // It needs nearly all the memory jobs get, so nothing runs beside it.
+    ask.weight = Some(Weight::new(4, 13 * 1024 + 512, crate::anvil::DiskLoad::Heavy));
     Request::RequestSlot { ask }
 }
 
@@ -705,22 +707,22 @@ fn what_is_kept_for_the_person_can_change_while_jobs_run() {
     let dir = TempDir::new().unwrap();
     let mut s = night_service(&dir);
     let totals = crate::os::MachineTotals { cores: 6, ram_mb: 16 * 1024 };
-    let job = |cores| {
+    let job = |gb: u32| {
         let Request::RequestSlot { mut ask } = ask("one", JobKind::Test, "cargo test") else { unreachable!() };
-        ask.weight = Some(Weight::new(cores, 1024, crate::anvil::DiskLoad::Light));
+        ask.weight = Some(Weight::new(1, gb * 1024, crate::anvil::DiskLoad::Light));
         Request::RequestSlot { ask }
     };
-    let first = view_of(s.handle(job(3), day(12, 0))).slot.id;
-    let second = view_of(s.handle(job(2), day(12, 0))).slot.id;
+    let first = view_of(s.handle(job(9), day(12, 0))).slot.id;
+    let second = view_of(s.handle(job(6), day(12, 0))).slot.id;
     // Seconds apart: a job that is not heard of for longer is over.
     let at = |secs| day(12, 0) + Duration::seconds(secs);
     let state = |s: &mut Service, id| view_of(s.handle(Request::Heartbeat { id }, at(5))).slot.state;
-    assert_eq!((state(&mut s, first), state(&mut s, second)), (SlotState::Running, SlotState::Queued), "4 cores for jobs");
-    let less = crate::HearthConfig { anvil_keep_cores: 1, ..Default::default() };
+    assert_eq!((state(&mut s, first), state(&mut s, second)), (SlotState::Running, SlotState::Queued), "14 GB for jobs");
+    let less = crate::HearthConfig { anvil_keep_ram_mb: 1024, ..Default::default() };
     s.follow(&Rules::of(&less, &Default::default(), totals));
     s.tick(at(5));
-    assert_eq!(state(&mut s, second), SlotState::Running, "5 cores for jobs");
-    // Kept back again, what runs goes on and the next one waits.
+    assert_eq!(state(&mut s, second), SlotState::Running, "15 GB for jobs");
+    // With one core left for jobs one runs at a time: what runs goes on and the next one waits.
     s.follow(&Rules::of(&crate::HearthConfig { anvil_keep_cores: 5, ..Default::default() }, &Default::default(), totals));
     s.tick(at(5));
     let third = view_of(s.handle(job(1), at(5))).slot.id;
@@ -963,9 +965,10 @@ fn backfill_service_with(dir: &TempDir, lock: Option<FakeLock>) -> Service {
         .with_job_trees(Box::new(FakeTrees::new(TreeEnd::Gone)))
 }
 
+/// A job that asks for `cores` quarters of the PC: a core and 3 GB each.
 fn capped(holder: &str, cores: u32, max: u32, strict: bool) -> Request {
     let Request::RequestSlot { mut ask } = ask(holder, JobKind::Other, &format!("{holder} gate")) else { unreachable!() };
-    ask.weight = Some(crate::anvil::Weight::new(cores, 1024, crate::anvil::DiskLoad::Light));
+    ask.weight = Some(crate::anvil::Weight::new(cores, cores * 3 * 1024, crate::anvil::DiskLoad::Light));
     ask.max_minutes = Some(max);
     ask.strict = strict;
     Request::RequestSlot { ask }

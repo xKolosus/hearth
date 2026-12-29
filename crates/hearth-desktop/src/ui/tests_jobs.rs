@@ -82,7 +82,7 @@ pub(super) fn start() -> (Ui, Ids, RelayUiState) {
     (ui, ids, state)
 }
 
-fn texts(ui: &Ui, id: Id) -> String {
+pub(super) fn texts(ui: &Ui, id: Id) -> String {
     let own = ui.nodes[id].text().to_string();
     let below = ui.nodes[id].children.iter().map(|&k| texts(ui, k));
     std::iter::once(own).chain(below).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" | ")
@@ -223,7 +223,7 @@ fn anvils_page_says_what_runs_what_waits_and_why() {
     }
     assert!(!said.contains("not known"), "the lengths are known: {said}");
     let page = texts(&ui, ids.anvil.view);
-    for want in ["1 job running, 2 waiting", "Your PC stays quick: 2 cores and 2 GB", "4 of 6 cores | yours", "Memory | 6 of 12 GB", "Disk | busy"] {
+    for want in ["1 job running, 2 waiting", "At most 3 jobs at once, and 2 GB", "1 of 3 jobs", "Memory | 6 of 12 GB", "Disk | busy"] {
         assert!(page.contains(want), "{want} is missing: {page}");
     }
     assert!(ui.nodes[ids.anvil.help].visible, "it says how it works beside the queue");
@@ -310,7 +310,7 @@ fn afternoon() -> Vec<SlotView> {
         v
     });
     let mut all: Vec<SlotView> = made.collect();
-    all[2].waits_for = Some("waits for a second free core".into());
+    all[2].waits_for = Some("waits for a place: 3 jobs at once".into());
     all[6].slot.failed = Some("exit code 101".into());
     all
 }

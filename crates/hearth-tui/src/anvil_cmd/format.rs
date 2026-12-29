@@ -101,12 +101,11 @@ pub(super) fn focus_line(f: &Focus) -> String {
 pub(super) fn format_status(s: &StatusView, now: DateTime<Utc>) -> String {
     let sum = &s.summary;
     let mut out = format!(
-        "ANVIL · {} cores, {:.1} GB for jobs · in use {} cores, {:.1} GB · {} running · {} queued{}\n",
-        sum.budget.cores,
-        f64::from(sum.budget.ram_mb) / 1024.0,
-        sum.in_use.cores,
-        f64::from(sum.in_use.ram_mb) / 1024.0,
+        "ANVIL · {} of {} jobs running · {:.1} of {:.1} GB · {} queued{}\n",
         sum.in_use.running,
+        sum.budget.jobs(),
+        f64::from(sum.in_use.ram_mb) / 1024.0,
+        f64::from(sum.budget.ram_mb) / 1024.0,
         sum.queued,
         if sum.in_use.exclusive { " · held alone" } else { "" },
     );

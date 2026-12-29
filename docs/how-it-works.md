@@ -60,7 +60,8 @@ costs tokens, and has not had a real trial yet.
 
 ![The build queue: a big job waits, a small one fits beside another](images/queue.png)
 
-Anvil learns what each command needs from the last times it ran, and starts a job only when the cores and memory are there.
+Anvil learns what each command needs from the last times it ran, and runs up to three jobs at once: as many as
+the memory allows, one that uses the disk heavily at a time, and a measurement alone.
 In Hearth, Anvil's page (**Builds**, `Ctrl+2`) shows what runs, what waits and why, and when each job may start, on one time line. That time is worked
 out by running the same rules ahead on a copy of the queue, with how long each job took before: a job that was never
 measured has no time.

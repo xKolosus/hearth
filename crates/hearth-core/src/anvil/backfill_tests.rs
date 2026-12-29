@@ -7,6 +7,9 @@ use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 
 const PC: Budget = Budget { cores: 4, ram_mb: 13 * 1024 };
 
+/// Jobs here ask for quarters of the PC: a core and 3 GB each. Memory is what they run short of.
+const QUARTER_MB: u32 = 3 * 1024;
+
 struct Alive;
 impl ProcessProbe for Alive {
     fn is_alive(&self, _: u32) -> bool {
@@ -32,9 +35,9 @@ fn on() -> Scheduler {
     with(BackfillRule::on(10))
 }
 
-/// A job asking `cores` cores and 1 GB, light on the disk, with its stated length and cap in minutes.
+/// A job asking `cores` quarters of the PC, light on the disk, with its stated length and cap in minutes.
 fn job(s: &mut Scheduler, holder: &str, cores: u32, minutes: Option<u32>, max: Option<u32>, at: DateTime<Utc>) -> SlotId {
-    job_weighing(s, holder, Weight::new(cores, 1024, DiskLoad::Light), minutes, max, at)
+    job_weighing(s, holder, Weight::new(cores, cores * QUARTER_MB, DiskLoad::Light), minutes, max, at)
 }
 
 fn job_weighing(
@@ -87,7 +90,7 @@ fn state(s: &Scheduler, id: SlotId) -> SlotState {
     s.get(id).unwrap().state
 }
 
-/// A 3-core job runs, capped at an hour; a strict 2-core job waits at the head for its room.
+/// A job with three quarters of the PC runs, capped at an hour; a strict one that needs half of it waits at the head for its room.
 fn busy_with_a_strict_head(s: &mut Scheduler) -> (SlotId, SlotId) {
     let running = job(s, "lore tests", 3, None, Some(60), t0());
     assert_eq!(tick(s, min(0)), vec![running]);
@@ -150,16 +153,16 @@ fn refused_b_when_it_does_not_fit_the_room_free_now() {
     let mut s = on();
     busy_with_a_strict_head(&mut s);
     let wide = job(&mut s, "two cores", 2, None, Some(5), min(2));
-    assert_eq!(tick(&mut s, min(3)), Vec::<SlotId>::new(), "3 + 2 cores is past the budget");
+    assert_eq!(tick(&mut s, min(3)), Vec::<SlotId>::new(), "3 + 2 quarters are more than there is");
     assert_eq!(state(&s, wide), SlotState::Queued);
-    // RAM: 2.5 GB free is 0.5 GB above the reserve, short of the 1 GB it asks.
+    // RAM: 2.5 GB free is 0.5 GB above the reserve, short of the 3 GB it asks.
     let one = job(&mut s, "one core", 1, None, Some(5), min(4));
     assert_eq!(tick_ram(&mut s, min(5), Some(2560)), Vec::<SlotId>::new());
     assert_eq!(state(&s, one), SlotState::Queued);
     assert_eq!(tick_ram(&mut s, min(6), Some(7 * 1024)), vec![one], "with the RAM free it goes");
     // Two disk-heavy jobs never run side by side.
     let mut d = on();
-    let heavy = job_weighing(&mut d, "heavy", Weight::new(2, 1024, DiskLoad::Heavy), None, Some(60), t0());
+    let heavy = job_weighing(&mut d, "heavy", Weight::new(2, 2 * QUARTER_MB, DiskLoad::Heavy), None, Some(60), t0());
     tick(&mut d, min(0));
     strict_job(&mut d, "head", 4, None, min(1));
     let disk = job_weighing(&mut d, "disk", Weight::new(1, 1024, DiskLoad::Heavy), None, Some(5), min(2));
@@ -277,7 +280,7 @@ fn several_short_jobs_may_be_backfilled_while_they_fit_together() {
     let a = job(&mut s, "a", 1, None, Some(5), min(1));
     let b = job(&mut s, "b", 1, None, Some(5), min(1));
     let c = job(&mut s, "c", 1, None, Some(5), min(1));
-    assert_eq!(tick(&mut s, min(2)), vec![a, b], "2 + 1 + 1 cores fill the budget");
+    assert_eq!(tick(&mut s, min(2)), vec![a, b], "2 + 1 + 1 quarters fill the PC");
     assert_eq!(state(&s, c), SlotState::Queued);
     assert!(s.is_backfilled(a) && s.is_backfilled(b) && !s.is_backfilled(c));
 }

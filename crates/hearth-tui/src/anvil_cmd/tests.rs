@@ -65,7 +65,7 @@ fn the_queue_prints_a_summary_and_a_table_in_status_style() {
     let now = Utc.with_ymd_and_hms(2026, 12, 13, 17, 12, 5).unwrap();
     let text = format_status(&status, now);
     assert!(text.starts_with(
-        "ANVIL · 4 cores, 13.0 GB for jobs · in use 4 cores, 4.0 GB · 1 running · 1 queued\n"
+        "ANVIL · 1 of 3 jobs running · 4.0 of 13.0 GB · 1 queued\n"
     ));
     assert!(text.contains("MAILBOX · 2 unread for 1 sessions"));
     assert!(text.contains("RUNNING"));

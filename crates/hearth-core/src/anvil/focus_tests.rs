@@ -6,6 +6,9 @@ use chrono::{DateTime, Duration, FixedOffset, TimeZone, Utc};
 
 const PC: Budget = Budget { cores: 4, ram_mb: 13 * 1024 };
 
+/// Jobs here ask for quarters of the PC: a core and 3 GB each. Memory is what they run short of.
+const QUARTER_MB: u32 = 3 * 1024;
+
 struct Alive;
 impl ProcessProbe for Alive {
     fn is_alive(&self, _: u32) -> bool {
@@ -23,9 +26,9 @@ fn sched() -> Scheduler {
     Scheduler::new(PC, Policy::default()).with_night(night)
 }
 
-/// A job of `repo` asking `cores` cores and 1 GB, light on the disk, with its cap in minutes.
+/// A job of `repo` asking `cores` quarters of the PC, light on the disk, with its cap in minutes.
 fn job(s: &mut Scheduler, repo: &str, cores: u32, max: Option<u32>, at: DateTime<Utc>) -> SlotId {
-    weighing(s, repo, Weight::new(cores, 1024, DiskLoad::Light), max, at)
+    weighing(s, repo, Weight::new(cores, cores * QUARTER_MB, DiskLoad::Light), max, at)
 }
 
 fn weighing(s: &mut Scheduler, repo: &str, weight: Weight, max: Option<u32>, at: DateTime<Utc>) -> SlotId {
@@ -241,7 +244,7 @@ fn a_focus_set_again_lets_the_job_that_waited_longest_through_first() {
     assert!(s.focus().is_none(), "over");
     focus_on(&mut s, "hearth", 180, true, 62);
     assert_eq!(s.line(), [lore, hearth, gatafy]);
-    assert_eq!(s.waits_for(lore, min(62)).as_deref(), Some("waits for cores: needs 4, 0 free"), "it is not held");
+    assert_eq!(s.waits_for(lore, min(62)).as_deref(), Some("waits for memory: needs 12.0 GB, 1.0 GB free"), "it is not held");
     end(&mut s, running, 63);
     assert_eq!(tick(&mut s, 63), [lore]);
     end(&mut s, lore, 70);
@@ -382,8 +385,10 @@ fn with_backfill_on_a_long_job_is_still_passed_at_most_twice() {
     focus_on(&mut s, "hearth", 240, false, 0);
     let long = job(&mut s, "hearth", 4, Some(40), min(1));
     let light: Vec<SlotId> = (0..3).map(|_| job(&mut s, "hearth", 1, Some(5), min(1))).collect();
-    let lore = job(&mut s, "lore", 1, Some(5), min(1));
-    assert_eq!(tick(&mut s, 1), [light[0], light[1], lore], "the room left is still used by others");
+    let lore = job(&mut s, "lore", 1, Some(4), min(1));
+    assert_eq!(tick(&mut s, 1), light[..2].to_vec());
+    end(&mut s, light[0], 2);
+    assert_eq!(tick(&mut s, 2), [lore], "the room left is still used by others");
     assert_eq!((state(&s, long), state(&s, light[2])), (SlotState::Queued, SlotState::Queued));
 }
 
@@ -394,13 +399,13 @@ fn each_job_a_focus_holds_says_so_and_the_others_say_what_they_need() {
     tick(&mut s, 0);
     let lore: Vec<SlotId> = (1..3).map(|m| job(&mut s, "lore", 1, Some(20), min(m))).collect();
     focus_on(&mut s, "hearth", 60, false, 3);
-    assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for cores: needs 1, 0 free"));
-    assert_eq!(s.waits_for(lore[1], min(3)).as_deref(), Some("waits for cores: needs 1, 0 free"), "none of the project's waits, so the focus holds nobody");
+    assert_eq!(s.waits_for(lore[0], min(3)).as_deref(), Some("waits for memory: needs 3.0 GB, 1.0 GB free"));
+    assert_eq!(s.waits_for(lore[1], min(3)).as_deref(), Some("waits for memory: needs 3.0 GB, 1.0 GB free"), "none of the project's waits, so the focus holds nobody");
     let hearth = job(&mut s, "hearth", 2, None, min(4));
     for id in &lore {
         assert_eq!(s.waits_for(*id, min(4)).as_deref(), Some("waits: Hearth goes first until 15:00"));
     }
-    assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for cores: needs 2, 0 free"));
+    assert_eq!(s.waits_for(hearth, min(4)).as_deref(), Some("waits for memory: needs 6.0 GB, 1.0 GB free"));
     assert_eq!(s.waits_for(running, min(4)), None);
     let behind = "waits behind #1 in line, which has waited long and goes next";
     assert_eq!(s.waits_for(lore[1], min(60)).as_deref(), Some(behind), "its time has come");
@@ -478,7 +483,7 @@ fn the_job_let_through_first_may_be_long_and_take_the_whole_pc() {
     let running = job(&mut s, "hearth", 1, None, min(0));
     tick(&mut s, 0);
     focus_on(&mut s, "hearth", 60, false, 0);
-    let long = weighing(&mut s, "lore", Weight::new(4, 8 * 1024, DiskLoad::Heavy), Some(70), min(1));
+    let long = weighing(&mut s, "lore", Weight::new(4, 12 * 1024, DiskLoad::Heavy), Some(70), min(1));
     assert_eq!(tick(&mut s, 60), NONE);
     focus_on(&mut s, "hearth", 120, false, 61);
     end(&mut s, running, 62);

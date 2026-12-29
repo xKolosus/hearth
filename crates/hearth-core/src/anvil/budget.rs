@@ -7,6 +7,10 @@ pub const RESERVE_CORES: u32 = 2;
 /// RAM left free, unless the settings say otherwise.
 pub const RESERVE_RAM_MB: u32 = 2 * 1024;
 
+/// The most jobs that run at once. Jobs use under half the cores they ask for, so counting those left the PC idle while
+/// others waited; a few at a time, held back by memory and the disk, replays a week with shorter waits.
+pub const MOST_JOBS: u32 = 3;
+
 /// The share of the machine jobs may use: its totals less the reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Budget {
@@ -27,6 +31,11 @@ impl Budget {
             cores: total_cores.saturating_sub(cores).max(1),
             ram_mb: total_ram_mb.saturating_sub(ram_mb).max(512),
         }
+    }
+
+    /// How many jobs may run at once: [`MOST_JOBS`], or fewer on a PC that lends fewer cores than that.
+    pub fn jobs(&self) -> u32 {
+        self.cores.clamp(1, MOST_JOBS)
     }
 
     /// A weight cut down to what this budget can ever give, so a job asking for more than the machine still runs
@@ -64,18 +73,18 @@ impl Load {
     }
 
     /// Whether a job of weight `w` may start now beside this load. A job always starts on an idle machine; an
-    /// exclusive one only then; never beside an exclusive one, never two disk-heavy ones, and never past the budget.
+    /// exclusive one only then; never beside an exclusive one, never two disk-heavy ones, and never past the number of jobs or
+    /// the memory of the budget.
     pub fn admits(&self, w: &Weight, budget: &Budget) -> bool {
         if self.running == 0 {
             return true;
         }
-        if self.exclusive || w.exclusive {
-            return false;
-        }
-        if w.is_disk_heavy() && self.disk_heavy > 0 {
-            return false;
-        }
-        self.cores + w.cores <= budget.cores && self.ram_mb + w.ram_mb <= budget.ram_mb
+        self.has_place(w, budget) && !(w.is_disk_heavy() && self.disk_heavy > 0)
+    }
+
+    /// The same, whatever the disk does.
+    pub fn has_place(&self, w: &Weight, budget: &Budget) -> bool {
+        !self.exclusive && !w.exclusive && self.running < budget.jobs() && self.ram_mb + w.ram_mb <= budget.ram_mb
     }
 }
 
@@ -104,11 +113,15 @@ mod tests {
     fn light_jobs_share_the_machine_until_the_budget_is_spent() {
         let light = Weight::new(1, 1024, DiskLoad::Light);
         let mut load = Load::default();
-        for _ in 0..4 {
+        for _ in 0..3 {
             assert!(load.admits(&light, &PC));
             load.add(&light);
         }
-        assert!(!load.admits(&light, &PC), "a fifth core is over budget");
+        assert!(!load.admits(&light, &PC), "a fourth job waits");
+        let all_cores = Weight::new(4, 1024, DiskLoad::Light);
+        assert!(Load::of([&all_cores, &light]).admits(&all_cores, &PC), "the cores asked for are not added up");
+        let small = Budget { cores: 1, ram_mb: 4096 };
+        assert!(!Load::of([&light]).admits(&light, &small), "a PC that lends one core runs one job at a time");
         let fills = Weight::new(1, 13 * 1024, DiskLoad::Light);
         assert!(Load::of([&light]).admits(&fills, &PC), "exactly the budget fits");
         let fat = Weight::new(1, 13 * 1024 + 512, DiskLoad::Light);

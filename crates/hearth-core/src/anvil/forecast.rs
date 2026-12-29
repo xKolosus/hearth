@@ -77,13 +77,13 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 12, 22, 20, 0, 0).unwrap() + Duration::minutes(minutes)
     }
 
-    /// Queues jobs of (cores, heavy disk, minutes) at 20:00 and starts what fits.
+    /// Queues jobs of (quarters of the PC, heavy disk, minutes) at 20:00 and starts what fits.
     fn queue(jobs: &[(u32, bool, Option<u32>)]) -> Vec<Slot> {
         let mut s = Scheduler::new(PC, Policy::default());
         for &(cores, heavy, minutes) in jobs {
             let weight = match cores {
                 0 => Weight::exclusive(),
-                n => Weight::new(n, 1024, if heavy { DiskLoad::Heavy } else { DiskLoad::Light }),
+                n => Weight::new(n, n * 3 * 1024, if heavy { DiskLoad::Heavy } else { DiskLoad::Light }),
             };
             let req = SlotRequest {
                 holder: "a".into(),

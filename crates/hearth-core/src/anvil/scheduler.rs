@@ -17,6 +17,10 @@ pub trait ProcessProbe {
     fn is_alive(&self, pid: u32) -> bool;
 }
 
+/// How long a job takes, at most, to use the memory it needs. Until then what it has not taken yet is counted as taken:
+/// Windows still calls it free, and the next job must not be started into it.
+const SETTLES_IN_SECS: i64 = 180;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     /// How long a slot lives without a heartbeat.
@@ -118,6 +122,12 @@ impl Room {
     pub(super) fn takes(&self, w: &Weight, budget: &Budget) -> bool {
         let ram_ok = self.load.running == 0 || self.spare_ram.is_none_or(|spare| w.ram_mb <= spare);
         self.load.admits(w, budget) && ram_ok
+    }
+
+    /// Whether `w` would fit but for the disk, which another job uses heavily.
+    fn takes_but_for_the_disk(&self, w: &Weight, budget: &Budget) -> bool {
+        let busy = w.is_disk_heavy() && self.load.disk_heavy > 0;
+        busy && self.load.has_place(w, budget) && self.spare_ram.is_none_or(|spare| w.ram_mb <= spare)
     }
 
     fn add(&mut self, w: &Weight) {
@@ -409,7 +419,7 @@ impl Scheduler {
     fn grant(&mut self, now: DateTime<Utc>, free_ram_mb: Option<u32>) -> Vec<Event> {
         let mut room = Room {
             load: Load::of(self.running().map(|s| &s.weight)),
-            spare_ram: free_ram_mb.map(|f| f.saturating_sub(self.keep_ram_mb)),
+            spare_ram: free_ram_mb.map(|f| f.saturating_sub(self.keep_ram_mb).saturating_sub(self.still_to_take_mb(now))),
         };
         self.expire_focus(now);
         // Deferred to the night, a job holds no place: the ones behind it are admitted as if it were absent.
@@ -421,6 +431,15 @@ impl Scheduler {
         };
         self.spare_ram_mb = room.spare_ram;
         events
+    }
+
+    /// The memory that jobs which just started will still take: all they need at first, nothing after [`SETTLES_IN_SECS`].
+    fn still_to_take_mb(&self, now: DateTime<Utc>) -> u32 {
+        let left = |s: &Slot| {
+            let ran = s.started_at.map_or(SETTLES_IN_SECS, |at| (now - at).num_seconds()).clamp(0, SETTLES_IN_SECS);
+            (i64::from(s.weight.ram_mb) * (SETTLES_IN_SECS - ran) / SETTLES_IN_SECS) as u32
+        };
+        self.running().map(left).sum()
     }
 
     /// The queued slots that may start at this hour, oldest first.
@@ -443,19 +462,30 @@ impl Scheduler {
             }
         }
         if head.is_none() {
+            // What the jobs that wait only for the disk will need: their place is kept, and others may go past.
+            let mut kept: Option<(SlotId, Weight)> = None;
             for &id in line {
                 if self.shuts_out(id) {
                     // Held by the focus once what just started is counted: it holds no place.
                     continue;
                 }
-                if self.fits(id, room) {
+                let mut beside = *room;
+                if let Some((_, w)) = &kept {
+                    beside.add(w);
+                }
+                if self.fits(id, &beside) {
                     events.push(self.start(id, now, room));
+                } else if self.waits_only_for_the_disk(id, room) {
+                    if kept.is_none() && self.holds_line(id, now) {
+                        kept = self.get(id).map(|s| (id, s.weight));
+                    }
                 } else if self.holds_line(id, now) {
                     // Nothing behind it may start first...
                     head = Some(id);
                     break;
                 }
             }
+            head = head.or(kept.map(|(id, _)| id));
         }
         // ...unless backfill is on and it is short enough to be done before the head could start.
         if let (true, Some(head)) = (self.backfill.enabled, head) {
@@ -469,6 +499,12 @@ impl Scheduler {
 
     pub(super) fn fits(&self, id: SlotId, room: &Room) -> bool {
         self.get(id).is_some_and(|s| room.takes(&s.weight, &self.budget))
+    }
+
+    /// Whether a disk-heavy slot has all it needs but the disk: a job that leaves its place free cannot delay it. Not one
+    /// that asked to be passed by nobody.
+    fn waits_only_for_the_disk(&self, id: SlotId, room: &Room) -> bool {
+        !self.order(id).strict && self.get(id).is_some_and(|s| room.takes_but_for_the_disk(&s.weight, &self.budget))
     }
 
     /// Whether queued slot `id`, which does not fit now, keeps the jobs behind it from starting first.
@@ -496,7 +532,16 @@ impl Scheduler {
         let line = self.line();
         let before = line.iter().take_while(|other| **other != id).enumerate();
         let mut before = before.filter_map(|(i, other)| Some((i + 1, self.get(*other)?))).filter(|(_, s)| may_start(s));
-        let head = before.find(|(_, s)| self.holds_line(s.id, now) || self.let_through == Some(s.id));
+        let room = Room { load, spare_ram: self.spare_ram_mb };
+        let mut kept = None;
+        let head = before.find(|(place, s)| {
+            let holds = self.holds_line(s.id, now) || self.let_through == Some(s.id);
+            let lets_by = holds && self.focus().is_none() && self.waits_only_for_the_disk(s.id, &room);
+            if lets_by && kept.is_none() {
+                kept = Some((*place, s.weight));
+            }
+            holds && !lets_by
+        });
         let gb = |mb: u32| f64::from(mb) / 1024.0;
         if load.running == 0 {
             None
@@ -515,8 +560,9 @@ impl Scheduler {
             Some("waits for the running jobs to end: it runs alone".to_string())
         } else if w.is_disk_heavy() && load.disk_heavy > 0 {
             Some("waits for the disk: another job is using it heavily".to_string())
-        } else if w.cores > sum.free_cores {
-            Some(format!("waits for cores: needs {}, {} free", w.cores, sum.free_cores))
+        } else if load.running >= self.budget.jobs() {
+            let most = self.budget.jobs();
+            Some(format!("waits for a place: {most} job{} at once", if most == 1 { "" } else { "s" }))
         } else if w.ram_mb > sum.free_ram_mb {
             let planned = self.budget.ram_mb.saturating_sub(load.ram_mb);
             if self.spare_ram_mb.is_some_and(|spare| spare < planned) {
@@ -529,6 +575,12 @@ impl Scheduler {
             } else {
                 Some(format!("waits for memory: needs {:.1} GB, {:.1} GB free", gb(w.ram_mb), gb(sum.free_ram_mb)))
             }
+        } else if let Some((place, _)) = kept.filter(|(_, k)| {
+            let mut beside = room;
+            beside.add(k);
+            !beside.takes(&w, &self.budget)
+        }) {
+            Some(format!("waits behind #{place} in line, whose place is kept until the disk is free"))
         } else {
             None
         }

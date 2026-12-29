@@ -160,12 +160,11 @@ impl RelayUiState {
         let now = Utc::now();
         let anvil_line = self.anvil_status.as_ref().map(|st| {
             format!(
-                "Build queue: {}/{} cores · {:.1}/{:.1} GB · {} running · {} queued",
-                st.summary.in_use.cores,
-                st.summary.budget.cores,
+                "Build queue: {} of {} jobs · {:.1}/{:.1} GB · {} queued",
+                st.summary.in_use.running,
+                st.summary.budget.jobs(),
                 st.summary.in_use.ram_mb as f64 / 1024.0,
                 st.summary.budget.ram_mb as f64 / 1024.0,
-                st.summary.in_use.running,
                 st.summary.queued,
             )
         });

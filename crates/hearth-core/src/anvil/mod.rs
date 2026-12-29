@@ -29,7 +29,7 @@ mod scheduler_tests;
 pub use backfill::{
     BackfillRule, SlotCap, DEFAULT_SHORT_JOB_MINUTES, HEAD_AGING_MINUTES, LONG_HEAD_MINUTES, MAX_SHORT_JOB_MINUTES,
 };
-pub use budget::{Budget, Load, RESERVE_CORES, RESERVE_RAM_MB};
+pub use budget::{Budget, Load, MOST_JOBS, RESERVE_CORES, RESERVE_RAM_MB};
 pub use focus::{next_clock, Focus, FocusBook, SlotProject, MAX_FOCUS_HOURS};
 pub use focus_turns::{MOST_MINUTES_OF_OTHERS, MOST_PASSES};
 pub use forecast::expected_starts;

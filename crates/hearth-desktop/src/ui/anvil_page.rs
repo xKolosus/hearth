@@ -38,7 +38,7 @@ const INSET: f32 = 14.0;
 
 const STEPS: [(&str, &str); 4] = [
     ("An agent asks before heavy work", "Builds, tests and measurements join one queue, whichever assistant they come from."),
-    ("Anvil checks the room", "It knows what each job needed the last times: processor, memory and disk."),
+    ("Anvil checks the room", "A few jobs run at once, as far as the memory goes, and only one that uses the disk heavily."),
     ("It starts when it fits", "In order. While a big job has no room, smaller ones may go first, for ten minutes at most."),
     ("Your PC stays yours", "Part of it is always kept free, so you can keep working."),
 ];
@@ -323,42 +323,28 @@ fn hairline(ui: &mut Ui, parent: Id, p: &Palette) {
     ui.column(parent, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
 }
 
-/// The machine: how many cores jobs have, by project, the ones that are kept free, the memory and the disk.
-fn machine(ui: &mut Ui, row: Id, status: &StatusView, kept: u32, inks: &[(Color, u32)], p: &Palette) {
+/// The machine: how many jobs run of those that may, by project, the memory and the disk.
+fn machine(ui: &mut Ui, row: Id, status: &StatusView, inks: &[Color], p: &Palette) {
     let (budget, used) = (status.summary.budget, status.summary.in_use);
     // A job that runs alone has the whole machine, whatever its own figures say.
-    let (cores, ram) = if used.exclusive { (budget.cores, budget.ram_mb) } else { (used.cores, used.ram_mb) };
+    let (jobs, ram) = (budget.jobs(), if used.exclusive { budget.ram_mb } else { used.ram_mb });
     let part = |used: u32, all: u32| used as f32 / all.max(1) as f32;
     let f = fonts();
-    if budget.cores + kept > MOST_SQUARES {
-        meter(ui, row, "Processor", &format!("{cores} of {} cores", budget.cores), part(cores, budget.cores), p);
-    } else {
-        let said = ui.column(row, Style::new().gap(5.0));
-        let colours: Vec<Color> = inks.iter().flat_map(|&(ink, n)| std::iter::repeat_n(ink, n as usize)).collect();
-        let (jobs, kept, off, green, rest) = (budget.cores, kept, p.surface_alt, p.green, p.muted);
-        let draw = move |c: &mut dyn Canvas, r: Rect| {
-            let z = crate::theme::zoom();
-            for i in 0..jobs + kept {
-                let apart = if i >= jobs { 7.0 * z } else { 0.0 };
-                let b = Rect::new(r.x + i as f32 * 23.0 * z + apart, r.y, 19.0 * z, 19.0 * z);
-                let round = 5.0 * z;
-                if i >= jobs {
-                    c.fill_round_rect(b, round, green.alpha(26));
-                    c.stroke_round_rect(b, round, green.alpha(120), z);
-                } else {
-                    let ink = if i < cores { colours.get(i as usize).copied().unwrap_or(rest) } else { off };
-                    c.fill_round_rect(b, round, ink);
-                }
-            }
-        };
-        let w = |n: u32| n as f32 * 23.0;
-        let squares = ui.custom(said, Rc::new(draw), Style::new().size(w(jobs + kept) + 3.0, 19.0));
-        ui.set_name(squares, &format!("{cores} of {jobs} cores in use, {kept} kept free for you"));
-        let words = ui.row(said, Style::new());
-        let busy = Label::new(&format!("{cores} of {jobs} cores"), f.sans, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End);
-        ui.text(words, busy, Style::new().w(Len::Px(w(jobs) + 7.0)));
-        ui.text(words, Label::new("yours", f.sans, TEXT_SECONDARY, p.green), Style::new());
-    }
+    let said = ui.column(row, Style::new().gap(5.0));
+    let (inks, off, rest) = (inks.to_vec(), p.surface_alt, p.muted);
+    let taken = if used.exclusive { jobs } else { used.running };
+    let draw = move |c: &mut dyn Canvas, r: Rect| {
+        let z = crate::theme::zoom();
+        for i in 0..jobs {
+            let b = Rect::new(r.x + i as f32 * 23.0 * z, r.y, 19.0 * z, 19.0 * z);
+            c.fill_round_rect(b, 5.0 * z, if i < taken { inks.get(i as usize).copied().unwrap_or(rest) } else { off });
+        }
+    };
+    // A job that Anvil only follows can be one more than may start.
+    let busy = if used.exclusive { "all of it, by one job".to_string() } else { format!("{} of {jobs} jobs", used.running) };
+    let squares = ui.custom(said, Rc::new(draw), Style::new().size(jobs as f32 * 23.0, 19.0));
+    ui.set_name(squares, &format!("In use: {busy}"));
+    ui.text(said, Label::new(&busy, f.sans, TEXT_SECONDARY, p.muted), Style::new());
     meter(ui, row, "Memory", &format!("{} of {} GB", gb(ram), gb(budget.ram_mb)), part(ram, budget.ram_mb), p);
     let (word, full) = if used.disk_heavy > 0 || used.exclusive { ("busy", 1.0) } else { ("free", 0.0) };
     meter(ui, row, "Disk", word, full, p);
@@ -503,13 +489,8 @@ impl RelayUiState {
         } else if status.summary.free_ram_mb + 512 < left {
             format!("Other programs use some memory: {} GB is free for jobs now.", gb(status.summary.free_ram_mb))
         } else {
-            {
-                let (cores, memory) = (self.config.anvil_keep_cores, gb(self.config.anvil_keep_ram_mb));
-                match cores {
-                    0 => format!("{memory} GB of memory is always kept for you."),
-                    n => format!("Your PC stays quick: {n} core{} and {memory} GB are always kept for you.", if n == 1 { "" } else { "s" }),
-                }
-            }
+            let (jobs, memory) = (budget.jobs(), gb(self.config.anvil_keep_ram_mb));
+            format!("At most {jobs} job{} at once, and {memory} GB of memory is always kept for you.", if jobs == 1 { "" } else { "s" })
         };
         ui.set_text(ids.anvil.line, &line);
 
@@ -555,16 +536,16 @@ impl RelayUiState {
             now,
             p,
         };
-        let taken: Vec<(Color, u32)> = running
+        let taken: Vec<Color> = running
             .iter()
-            .map(|v| (list.ink(&v.slot), if v.slot.weight.exclusive { budget.cores } else { v.slot.weight.cores }))
+            .flat_map(|v| std::iter::repeat_n(list.ink(&v.slot), if v.slot.weight.exclusive { budget.jobs() as usize } else { 1 }))
             .collect();
         let place = if row_w >= HEAD_FITS {
             ids.anvil.strip
         } else {
             ui.row(body, Style::new().w(Len::Fill(1.0)).gap(22.0).cross(Align::Center))
         };
-        machine(ui, place, status, self.config.anvil_keep_cores, &taken, &p);
+        machine(ui, place, status, &taken, &p);
 
         let card = ui.column(body, Style::new().w(Len::Fill(1.0)).radius(RADII.card).fill(p.surface).border(1.0, p.line));
         let list = Lines { card, ..list };

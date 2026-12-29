@@ -51,7 +51,8 @@ fn light(holder: &str, pid: u32) -> SlotRequest {
 }
 
 fn build(holder: &str, pid: u32) -> SlotRequest {
-    req(holder, JobKind::Build, JobKind::Build.default_weight(), pid)
+    // It needs all the memory jobs get, so nothing runs beside it.
+    req(holder, JobKind::Build, Weight::new(4, PC.ram_mb, DiskLoad::Heavy), pid)
 }
 
 fn state(s: &Scheduler, id: SlotId) -> SlotState {
@@ -75,12 +76,12 @@ fn tick(s: &mut Scheduler, now: DateTime<Utc>) -> Vec<SlotId> {
 fn light_jobs_run_side_by_side_and_the_next_starts_when_one_is_released() {
     let mut s = Scheduler::new(PC, Policy::default());
     let ids: Vec<SlotId> = (0..5).map(|i| s.request(light(&format!("j{i}"), 100 + i), t0())).collect();
-    assert_eq!(tick(&mut s, at(1)), ids[..4].to_vec());
-    assert_eq!(state(&s, ids[4]), SlotState::Queued);
-    assert_eq!(s.position(ids[4]), Some(1));
+    assert_eq!(tick(&mut s, at(1)), ids[..3].to_vec());
+    assert_eq!(state(&s, ids[3]), SlotState::Queued);
+    assert_eq!(s.position(ids[3]), Some(1));
     assert_eq!(s.release(ids[1], at(5)), Ok(SlotState::Done));
-    assert_eq!(tick(&mut s, at(6)), vec![ids[4]]);
-    let run = s.get(ids[4]).unwrap();
+    assert_eq!(tick(&mut s, at(6)), vec![ids[3]]);
+    let run = s.get(ids[3]).unwrap();
     assert_eq!((run.started_at, s.get(ids[1]).unwrap().ended_at), (Some(at(6)), Some(at(5))));
 }
 
@@ -127,7 +128,7 @@ fn a_heavy_job_lets_lighter_ones_pass_only_until_its_bypass_time_runs_out() {
     assert_eq!(state(&s, late), SlotState::Queued);
     s.release(early, at(610)).unwrap();
     assert_eq!(tick(&mut s, at(611)), vec![heavy]);
-    assert_eq!(state(&s, late), SlotState::Queued, "the build takes every job core");
+    assert_eq!(state(&s, late), SlotState::Queued, "the build takes all the memory");
 }
 
 #[test]
@@ -200,12 +201,15 @@ fn low_free_ram_stops_jobs_doubling_up_but_never_a_lone_job() {
     assert_eq!(state(&s, b), SlotState::Queued);
     s.release(a, at(2)).unwrap();
     assert_eq!(granted(&s.tick(at(3), &procs, Some(1024))), vec![b], "alone, it starts even when RAM is short");
-    let c = s.request(light("c", 3), at(4));
-    let d = s.request(light("d", 4), at(4));
+    // Three minutes on, b has taken the memory it needs.
+    s.heartbeat(b, at(80)).unwrap();
+    s.heartbeat(b, at(160)).unwrap();
+    let c = s.request(light("c", 3), at(184));
+    let d = s.request(light("d", 4), at(184));
     // 3.5 GB free: 1.5 GB above the reserve, room for one more 1 GB job beside b.
-    assert_eq!(granted(&s.tick(at(5), &procs, Some(3584))), vec![c]);
-    s.heartbeat(d, at(5)).unwrap();
-    assert_eq!(granted(&s.tick(at(6), &procs, Some(5 * 1024))), vec![d]);
+    assert_eq!(granted(&s.tick(at(185), &procs, Some(3584))), vec![c]);
+    s.heartbeat(d, at(185)).unwrap();
+    assert_eq!(granted(&s.tick(at(186), &procs, Some(5 * 1024))), vec![d]);
 }
 
 #[test]
@@ -280,8 +284,7 @@ fn each_job_in_line_says_what_it_waits_for() {
     let cases = [
         (easy(2, 2), easy(1, 3), Some(3), "waits for PC memory (2.0 GB kept): needs 3.0 GB, 1.0 GB free"),
         (easy(1, 11), easy(1, 3), None, "waits for memory: needs 3.0 GB, 2.0 GB free"),
-        (easy(3, 1), easy(2, 1), Some(12), "waits for cores: needs 2, 1 free"),
-        (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
+                (heavy(1, 1), heavy(1, 1), Some(12), "waits for the disk: another job is using it heavily"),
         (easy(1, 1), Weight::exclusive(), Some(12), "waits for the running jobs to end: it runs alone"),
         (Weight::exclusive(), easy(1, 1), Some(12), "waits for a job that has the whole machine"),
     ];
@@ -290,28 +293,29 @@ fn each_job_in_line_says_what_it_waits_for() {
         let first = s.request(req("one", JobKind::Other, runs, 1), t0());
         // It runs already when Windows is asked again: `free` is what is left beside it.
         tick(&mut s, t0());
-        let next = s.request(req("two", JobKind::Other, waits, 2), at(1));
-        let behind = s.request(req("three", JobKind::Other, waits, 3), at(2));
-        s.tick(at(3), &Procs::default(), free.map(|gb| gb * 1024));
-        assert_eq!(s.waits_for(next, at(4)).as_deref(), Some(words));
-        assert_eq!(s.waits_for(first, at(4)), None, "{words}");
+        let next = s.request(req("two", JobKind::Other, waits, 2), at(201));
+        let behind = s.request(req("three", JobKind::Other, waits, 3), at(202));
+        s.heartbeat(first, at(200)).unwrap();
+        s.tick(at(203), &Procs::default(), free.map(|gb| gb * 1024));
+        assert_eq!(s.waits_for(next, at(204)).as_deref(), Some(words));
+        assert_eq!(s.waits_for(first, at(204)), None, "{words}");
         // The one behind needs the same, but for a job that runs alone: nothing passes that.
         let alone = "waits behind #1 in line, which runs alone and goes next";
         let its = if waits.exclusive { alone } else { words };
-        assert_eq!(s.waits_for(behind, at(4)).as_deref(), Some(its));
+        assert_eq!(s.waits_for(behind, at(204)).as_deref(), Some(its));
     }
 }
 
 #[test]
 fn a_job_held_behind_one_that_waited_long_says_so_though_it_would_fit() {
     let mut s = Scheduler::new(PC, Policy::default());
-    let small = |holder: &str, pid| req(holder, JobKind::Test, Weight::new(2, 1024, DiskLoad::Light), pid);
+    let small = |holder: &str, pid| req(holder, JobKind::Test, Weight::new(2, 6 * 1024, DiskLoad::Light), pid);
     let runs = s.request(small("one", 1), t0());
-    let big = s.request(req("two", JobKind::Test, Weight::new(4, 1024, DiskLoad::Light), 2), t0());
+    let big = s.request(req("two", JobKind::Test, Weight::new(4, 12 * 1024, DiskLoad::Light), 2), t0());
     assert_eq!(tick(&mut s, at(1)), vec![runs]);
     let late = s.request(small("three", 3), at(700));
-    assert_eq!(tick(&mut s, at(701)), Vec::<u64>::new(), "two cores are free, and it may not take them");
-    assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for cores: needs 4, 2 free"));
+    assert_eq!(tick(&mut s, at(701)), Vec::<u64>::new(), "7 GB are free, and it may not take them");
+    assert_eq!(s.waits_for(big, at(702)).as_deref(), Some("waits for memory: needs 12.0 GB, 7.0 GB free"));
     assert_eq!(s.waits_for(late, at(702)).as_deref(), Some("waits behind #1 in line, which has waited long and goes next"));
 }
 
@@ -501,4 +505,63 @@ fn memory_wait_names_pc_memory_when_os_ram_is_tighter_than_budget() {
         s2.waits_for(waiter2, at(2)).as_deref(),
         Some("waits for memory: needs 2.0 GB, 1.0 GB free"),
     );
+}
+
+/// A job of `gb` gigabytes, light or heavy on the disk, that asks for all four cores.
+fn wide(holder: &str, pid: u32, gb: u32, disk: DiskLoad) -> SlotRequest {
+    req(holder, JobKind::Test, Weight::new(4, gb * 1024, disk), pid)
+}
+
+#[test]
+fn three_jobs_run_at_once_whatever_cores_they_ask_for() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let ids: Vec<SlotId> = (0..4).map(|i| s.request(wide("j", 1 + i, 1, DiskLoad::Light), t0())).collect();
+    assert_eq!(tick(&mut s, at(1)), ids[..3].to_vec());
+    assert_eq!(s.waits_for(ids[3], at(2)).as_deref(), Some("waits for a place: 3 jobs at once"));
+}
+
+#[test]
+fn memory_a_job_has_not_taken_yet_is_not_lent_twice() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let procs = Procs::default();
+    let first = s.request(wide("a", 1, 4, DiskLoad::Light), t0());
+    assert_eq!(granted(&s.tick(at(0), &procs, Some(8 * 1024))), vec![first]);
+    // Ten seconds on it has taken nothing, so Windows still says 8 GB: 6 to lend, less what the first will take.
+    let second = s.request(wide("b", 2, 3, DiskLoad::Light), at(5));
+    assert_eq!(granted(&s.tick(at(10), &procs, Some(8 * 1024))), Vec::<SlotId>::new());
+    assert!(s.waits_for(second, at(10)).unwrap().starts_with("waits for PC memory"));
+    for id in [first, second] {
+        s.heartbeat(id, at(80)).unwrap();
+        s.heartbeat(id, at(170)).unwrap();
+    }
+    // Three minutes on, what it uses is out of the free figure already.
+    assert_eq!(granted(&s.tick(at(180), &procs, Some(5 * 1024 + 100))), vec![second]);
+}
+
+#[test]
+fn a_job_that_waits_only_for_the_disk_lets_others_by_and_keeps_its_place() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let runs = s.request(wide("a", 1, 2, DiskLoad::Heavy), t0());
+    let disk = s.request(wide("b", 2, 4, DiskLoad::Heavy), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![runs]);
+    // Long past the ten minutes: one may go by, a second would take the kept place.
+    let by = s.request(light("c", 3), at(1200));
+    let more = s.request(light("d", 4), at(1201));
+    assert_eq!(tick(&mut s, at(1202)), vec![by]);
+    assert_eq!(s.waits_for(disk, at(1203)).as_deref(), Some("waits for the disk: another job is using it heavily"));
+    assert_eq!(s.waits_for(more, at(1203)).as_deref(), Some("waits behind #1 in line, whose place is kept until the disk is free"));
+    s.release(runs, at(1300)).unwrap();
+    assert_eq!(tick(&mut s, at(1301)), vec![disk, more], "it starts the moment the disk is free");
+}
+
+#[test]
+fn a_job_may_not_go_by_into_the_memory_the_waiting_one_needs() {
+    let mut s = Scheduler::new(PC, Policy::default());
+    let runs = s.request(wide("a", 1, 4, DiskLoad::Heavy), t0());
+    let disk = s.request(wide("b", 2, 7, DiskLoad::Heavy), t0());
+    assert_eq!(tick(&mut s, at(1)), vec![runs]);
+    let fat = s.request(wide("c", 3, 3, DiskLoad::Light), at(1200));
+    let thin = s.request(wide("d", 4, 2, DiskLoad::Light), at(1201));
+    assert_eq!(tick(&mut s, at(1202)), vec![thin], "13 GB: 4 run, 7 are kept, 2 are left");
+    assert_eq!((state(&s, disk), state(&s, fat)), (SlotState::Queued, SlotState::Queued));
 }

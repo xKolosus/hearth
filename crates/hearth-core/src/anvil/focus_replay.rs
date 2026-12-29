@@ -82,7 +82,7 @@ struct Figures {
     others: Waits,
     /// From the first job asked for to the end of the last one.
     all_done: i64,
-    /// The share of the cores' time in which no job held them, until everything was done.
+    /// The share of the places for jobs that stood empty, until everything was done.
     unused: f64,
 }
 
@@ -103,7 +103,7 @@ fn replay(jobs: &[Job], backfill: bool, on: (i64, i64), way: Way) -> Figures {
     s.trial_minutes = if let Way::FirstTrial(most) = way { Some(most) } else { None };
     let mut asked: HashMap<SlotId, usize> = HashMap::new();
     let mut waited: HashMap<SlotId, i64> = HashMap::new();
-    let (mut next, mut now, mut last_end, mut core_secs) = (0, 0, 0, 0);
+    let (mut next, mut now, mut last_end, mut place_secs) = (0, 0, 0, 0);
     while waited.len() < jobs.len() || s.running().next().is_some() {
         assert!(now < 48 * 3600, "every job starts");
         if now == on.0 && way != Way::NoFocus {
@@ -143,9 +143,9 @@ fn replay(jobs: &[Job], backfill: bool, on: (i64, i64), way: Way) -> Figures {
             let Event::Granted(id) = event else { panic!("{event:?}") };
             waited.insert(id, now - jobs[asked[&id]].asked);
         }
-        let used: u32 = s.running().map(|r| if r.weight.exclusive { PC.cores } else { r.weight.cores }).sum();
-        assert!(used <= PC.cores);
-        core_secs += i64::from(used) * STEP_SECS;
+        let used: u32 = s.running().map(|r| if r.weight.exclusive { PC.jobs() } else { 1 }).sum();
+        assert!(used <= PC.jobs());
+        place_secs += i64::from(used) * STEP_SECS;
         now += STEP_SECS;
     }
     let of = |ours: bool| {
@@ -157,7 +157,7 @@ fn replay(jobs: &[Job], backfill: bool, on: (i64, i64), way: Way) -> Figures {
         project: of(true),
         others: of(false),
         all_done,
-        unused: 1.0 - core_secs as f64 / (all_done * i64::from(PC.cores)) as f64,
+        unused: 1.0 - place_secs as f64 / (all_done * i64::from(PC.jobs())) as f64,
     }
 }
 
