@@ -53,6 +53,9 @@ pub struct Work {
     /// When `doing` last changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<DateTime<Utc>>,
+    /// When its last turn began, by the assistant's own notes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_began: Option<DateTime<Utc>>,
     /// The id of the call behind `doing`, so that its own result ends it and another's does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     call_id: Option<String>,

@@ -233,7 +233,7 @@ fn inspector_team_section_sums_each_provider_names_who_needs_you_and_lists_all_r
 fn every_section_folds_to_a_summary_and_defaults_to_team_and_tokens_open() {
     let (mut ui, mut ids, mut state) = team_ui();
     let summary = |ui: &Ui, ids: &Ids, k: AuxSection| ui.nodes[ids.aux_sections.iter().find(|s| s.kind == k).unwrap().summary].text().to_string();
-    assert_eq!(summary(&ui, &ids, AuxSection::Session), "2 turns · 1m 00s active");
+    assert_eq!(summary(&ui, &ids, AuxSection::Session), "2 turns · 1m active");
     assert_eq!(summary(&ui, &ids, AuxSection::Notes), "empty");
     assert_eq!(summary(&ui, &ids, AuxSection::Artifacts), "0 images");
     assert_eq!(summary(&ui, &ids, AuxSection::Coordination), "lock free");

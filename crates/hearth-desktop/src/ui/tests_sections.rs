@@ -146,3 +146,35 @@ fn builds_holds_the_jobs_and_the_claims() {
     let r = ui.nodes[ids.builds.jobs].rect;
     assert_ne!(ui.interactive_at(r.x + r.w / 2.0, r.y + r.h / 2.0), Some(ids.builds.jobs));
 }
+
+#[test]
+fn a_working_session_counts_from_when_its_turn_began_and_its_seconds_move_with_the_clock() {
+    let ago = |secs| Some(Utc::now() - chrono::Duration::seconds(secs));
+    // Another app's session that Hearth finds at work: it says since when, though Hearth did not see it begin.
+    let mut long = quiet("long", 0);
+    (long.updated_at, long.work.turn_began, long.status) = (ago(1), ago(249), SessionStatus::Answering);
+    let (mut ui, mut ids, mut state) = with(vec![long, quiet("again", 6), quiet("fresh", 0)]);
+    let said = |ui: &mut Ui, ids: &Ids| {
+        ui.layout();
+        super::tests_jobs::texts(ui, ids.sidebar_threads_list)
+    };
+    state.order_sessions();
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    let first = said(&mut ui, &ids);
+    assert!(first.contains("4m 09s") || first.contains("4m 10s"), "{first}");
+    assert!(first.contains("now"), "under a minute it says now, not seconds: {first}");
+
+    // Built again half a second after a tick, it says what the clock said.
+    let tick = Utc::now() + chrono::Duration::seconds(30);
+    super::clocks::tick(&mut ui, tick);
+    assert_eq!(super::clocks::shown(tick + chrono::Duration::milliseconds(900)), tick);
+    assert_eq!(super::clocks::shown(tick + chrono::Duration::seconds(9)), tick + chrono::Duration::seconds(9), "a clock that stands is not followed");
+
+    // At work again with nothing noted yet: not the time since the turn before.
+    let again = state.snapshot.all_sessions.iter_mut().find(|s| s.id == "again").unwrap();
+    (again.work.turn_began, again.status) = (ago(3000), SessionStatus::Answering);
+    state.order_sessions();
+    state.refresh_sidebar_threads(&mut ui, &mut ids);
+    let then = said(&mut ui, &ids);
+    assert!(!then.contains("50m") && (then.contains("0s") || then.contains("1s")), "{then}");
+}

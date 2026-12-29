@@ -16,6 +16,10 @@ pub(super) fn format_branch_label(branch: Option<&str>) -> Option<String> {
 }
 
 pub(super) fn compact_ago(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    // Seconds here would count up and start over with each thing the session writes.
+    if ts.is_some_and(|t| (now - t).num_seconds() < 60) {
+        return "now".to_string();
+    }
     let ago = format_ago(ts, now);
     ago.strip_suffix(" ago").unwrap_or(&ago).to_string()
 }

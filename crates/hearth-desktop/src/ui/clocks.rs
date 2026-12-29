@@ -3,7 +3,7 @@
 
 use super::*;
 use hyperpane::widgets::Kind;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 type Words = Box<dyn Fn(DateTime<Utc>) -> String>;
@@ -19,6 +19,8 @@ struct Clock {
 thread_local! {
     /// By node. A freed node's number is used again, so a clock counts only while its label still says what it wrote.
     static CLOCKS: RefCell<HashMap<Id, Clock>> = RefCell::default();
+    /// When the times on screen last moved.
+    static TICKED: Cell<Option<DateTime<Utc>>> = const { Cell::new(None) };
 }
 
 /// Keeps `label` saying what `words` gives for the time. The label was made with the words for `now`.
@@ -43,8 +45,16 @@ fn add(node: Id, now: DateTime<Utc>, words: Words, paints: bool) {
     CLOCKS.with_borrow_mut(|all| all.insert(node, clock));
 }
 
+/// The time that the clocks on screen show now. A label built between two ticks says this one, so that its seconds do not
+/// run ahead and then stand still.
+pub(super) fn shown(now: DateTime<Utc>) -> DateTime<Utc> {
+    let fresh = |at: &DateTime<Utc>| (0..2000).contains(&(now - *at).num_milliseconds());
+    TICKED.get().filter(fresh).unwrap_or(now)
+}
+
 /// Brings the times on screen up to `now`, once a second.
 pub(crate) fn tick(ui: &mut Ui, now: DateTime<Utc>) {
+    TICKED.set(Some(now));
     CLOCKS.with_borrow_mut(|all| {
         all.retain(|&id, clock| {
             if !still_ours(ui, id, clock) {

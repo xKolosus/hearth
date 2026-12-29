@@ -298,7 +298,7 @@ impl RelayUiState {
                 "{} · {} · {} active",
                 truncate_clean(&crate::run_menus::model_display_name(&sel.model), 32),
                 crate::project_picker::plural(sel.turn_count as usize, "turn"),
-                format_duration(super::inspector::session_times(&sel, &self.snapshot.ledger_runs).1),
+                super::row_state::roughly(super::inspector::session_times(&sel, &self.snapshot.ledger_runs).1),
             );
             ui.set_text(ids.insp_meta, &meta_line);
 

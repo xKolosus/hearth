@@ -616,9 +616,11 @@ fn a_stopped_turn_counts_in_the_active_time() {
     let mut text = line("user", "10:00:00", "null") + &line("assistant", "10:00:03", done);
     // Stopped after 12 s, and the next one an hour later: the hour between is nobody's work.
     text += &(line("user", "10:01:00", "null") + &line("assistant", "10:01:12", "null"));
+    let began = std::cell::Cell::new(None);
     let read = |text: &str| {
         std::fs::write(&path, text).unwrap();
         let r = parse_claude_jsonl("timed-1", &path, None, &[], Utc::now()).unwrap();
+        began.set(r.work.turn_began.map(|t| t.format("%H:%M:%S").to_string()));
         (r.active_secs, r.last_turn_secs)
     };
     assert_eq!(read(&text), (15.0, Some(12.0)));
@@ -626,6 +628,7 @@ fn a_stopped_turn_counts_in_the_active_time() {
     assert_eq!(read(&text), (23.0, Some(8.0)), "read on from where it was");
     text += &line("assistant", "11:01:29", done);
     assert_eq!(read(&text), (32.0, Some(17.0)), "the open turn is not counted twice");
+    assert_eq!(began.take().as_deref(), Some("11:01:12"), "the list counts from here");
 }
 
 #[test]

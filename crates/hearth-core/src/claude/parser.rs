@@ -591,6 +591,7 @@ pub(super) fn parse_claude_jsonl_with_meta(
         status = SessionStatus::Waiting;
     }
 
+    st.work.turn_began = st.turn_start.or(st.work.turn_began);
     let open_secs = turn_secs(st.turn_start, st.turn_end);
     st.last_turn_secs = open_secs.or(st.last_turn_secs);
     if status.is_active() {

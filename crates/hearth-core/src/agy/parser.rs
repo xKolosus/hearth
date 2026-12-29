@@ -517,6 +517,7 @@ pub(super) fn parse_agy_transcript_with_meta(
         age_secs,
     );
 
+    st.work.turn_began = st.turn_start.or(st.work.turn_began);
     // The last turn stays open (a follow-up may still come): `active_secs` is the closed turns plus this one.
     let mut active_secs = st.active_secs;
     if let Some(start) = st.turn_start {

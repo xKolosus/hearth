@@ -6,7 +6,7 @@ use super::subagents::row_title;
 use super::team_icons::{draw_gauge, draw_status_icon};
 use super::team_tree::{compact_ago, is_live_status, own_queued_slot, row_status, team_counts, tokens_cell, RowStatus};
 use super::{
-    draw_provider_logo, format_duration, format_tokens, get_list_scroll, set_list_scroll,
+    draw_provider_logo, format_tokens, get_list_scroll, set_list_scroll,
     summarize_provider_quota, truncate_clean, Align, AuxSection, Canvas, DateTime, Ellipsis, Id, Ids, Label, Len,
     Palette, Provider, QuotaBucket, Rc, Rect, RelayUiState, SessionRecord, Style, TeamClick, Ui, Utc, RADII,
 };
@@ -212,7 +212,7 @@ impl RelayUiState {
 }
 
 fn session_summary(sel: Option<&SessionRecord>, runs: &[hearth_core::LedgerRun]) -> String {
-    sel.map_or_else(String::new, |s| format!("{} · {} active", crate::project_picker::plural(s.turn_count as usize, "turn"), format_duration(super::inspector::session_times(s, runs).1)))
+    sel.map_or_else(String::new, |s| format!("{} · {} active", crate::project_picker::plural(s.turn_count as usize, "turn"), super::row_state::roughly(super::inspector::session_times(s, runs).1)))
 }
 
 fn notes_summary(sel: Option<&SessionRecord>) -> String {

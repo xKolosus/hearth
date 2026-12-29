@@ -8,7 +8,7 @@ pub(super) enum RowState {
     /// It waits for the person.
     Asks,
     Failed,
-    /// It works, since then if Hearth saw it begin.
+    /// It works, since then: by its own notes, or when Hearth saw it begin.
     Works(Option<DateTime<Utc>>),
     Stopping,
     /// Its turn ended, and a job of it is in the build queue.
@@ -31,12 +31,24 @@ pub(crate) struct Place {
 /// A session of another app can look idle for a moment. After this long it is a new turn, and its line moves up.
 const SAME_TURN: chrono::Duration = chrono::Duration::minutes(10);
 
-/// "26s", "4m", "1h 5m".
+/// A turn's first line is in the session's notes this soon after Hearth sees it at work.
+const NOTED_WITHIN: chrono::Duration = chrono::Duration::seconds(5);
+
+/// "26s", "4m 09s", "1h 05m": under an hour it moves each second, so nobody wonders whether it stands still.
 fn working_for(since: DateTime<Utc>, now: DateTime<Utc>) -> String {
     match (now - since).num_seconds().max(0) {
         s @ 0..60 => format!("{s}s"),
+        s @ 60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        s => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// "26s", "4m", "1h 05m", for a time that is written again only now and then: with seconds it would jump.
+pub(super) fn roughly(secs: f64) -> String {
+    match secs.max(0.0) as u64 {
+        s @ 0..60 => format!("{s}s"),
         s @ 60..3600 => format!("{}m", s / 60),
-        s => format!("{}h {}m", s / 3600, s % 3600 / 60),
+        s => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
     }
 }
 
@@ -53,7 +65,10 @@ impl RelayUiState {
             return Some(RowState::Works(Some(run.sent_at)));
         }
         if s.status.is_active() {
-            return Some(RowState::Works(self.places.get(&s.id).filter(|p| p.seen_begin).map(|p| p.at)));
+            let seen = || self.places.get(&s.id).filter(|p| p.seen_begin).map(|p| p.at);
+            // Seen at work after the last thing it noted: a new turn, whose start is not in its notes yet.
+            let not_noted = seen().filter(|at| s.updated_at.is_some_and(|noted| *at - noted > NOTED_WITHIN));
+            return Some(RowState::Works(not_noted.or(s.work.turn_began).or_else(seen)));
         }
         if self.failed_unseen.contains(&s.id) || matches!(s.status, SessionStatus::Error(_)) {
             return Some(RowState::Failed);
@@ -104,6 +119,7 @@ impl RelayUiState {
                     ui.column(dots, Style::new().size(4.0, 4.0).radius(2.0).fill(p.green.alpha(strength)));
                 }
                 let say = move |now: DateTime<Utc>| since.map_or_else(|| "Working".to_string(), |t| working_for(t, now));
+                let now = clocks::shown(now);
                 let label = words(ui, at, &say(now), p.green);
                 clocks::keep(label, now, say);
             }
