@@ -66,6 +66,7 @@ impl HearthApp {
                 PhoneAct::Start(name) => Want::Start(name),
                 PhoneAct::Show(device) => Want::Show(device),
                 PhoneAct::Key(key) => Want::Key(key),
+                PhoneAct::Pause(on) => Want::Pause(on),
                 PhoneAct::Stop => Want::Stop,
             });
         }

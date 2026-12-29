@@ -27,6 +27,14 @@ pub struct Door {
     word: String,
 }
 
+/// Execution states accepted by `EmulatorController/setVmState` (`VmRunState.RunState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VmState {
+    Running = 1,
+    Paused = 3,
+    Shutdown = 5,
+}
+
 /// One connection: a stream of pictures, or calls one after the other.
 pub struct Link {
     out: TcpStream,
@@ -52,6 +60,50 @@ pub fn door(serial: &str) -> Option<Door> {
 /// What the person called that emulator, where adb knows only the kind of phone it plays.
 pub fn name(serial: &str) -> Option<String> {
     find_note(serial, read_name)
+}
+
+/// The host PID of the running emulator process (`pid_<N>.ini`) for `serial`.
+pub fn pid(serial: &str) -> Option<u32> {
+    let console = serial.strip_prefix("emulator-")?;
+    let notes = std::fs::read_dir(running_folder()?).ok()?.flatten().map(|e| e.path());
+    notes.filter(|p| p.extension().is_some_and(|e| e == "ini")).find_map(|p| {
+        let note = std::fs::read_to_string(&p).ok()?;
+        let pid = pid_from_filename(p.file_name()?.to_str()?)?;
+        (of(&note, "port.serial")? == console).then_some(pid)
+    })
+}
+
+fn pid_from_filename(name: &str) -> Option<u32> {
+    name.strip_prefix("pid_")?.strip_suffix(".ini")?.parse().ok()
+}
+
+/// Asks Windows to trim the working set of a paused emulator process so idle RAM returns to the PC and Anvil.
+#[cfg(windows)]
+pub fn trim_working_set(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    // SAFETY: valid Win32 handle opened for `pid` and closed once before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let ok = SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX) != 0;
+        CloseHandle(handle);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+pub fn trim_working_set(_pid: u32) -> bool {
+    false
 }
 
 fn find_note<T>(serial: &str, read: fn(&str, &str) -> Option<T>) -> Option<T> {
@@ -235,6 +287,17 @@ impl Link {
         bytes(&mut event, 5, text.as_bytes());
         self.done("sendKey", &event)
     }
+
+    /// Pauses, resumes or cleanly shuts down the emulator's VM (`VmRunState`).
+    pub fn set_vm_state(&mut self, state: VmState) -> io::Result<()> {
+        let mut event = Vec::new();
+        number(&mut event, 1, state as u32);
+        if state == VmState::Shutdown {
+            // The emulator may close its door before replying to `SHUTDOWN`.
+            return self.ask("setVmState", &event);
+        }
+        self.done("setVmState", &event)
+    }
 }
 
 fn bad(why: &str) -> io::Error {
@@ -350,7 +413,50 @@ mod tests {
         assert_eq!(read_name("avd.name=Pixel_9\nport.serial=5554", "5554").as_deref(), Some("Pixel 9"));
         assert!(read_name(note, "5554").is_none());
         assert!(read_door(note, "5556").is_none() && read_door("port.serial=5554", "5554").is_none());
+        assert_eq!(pid_from_filename("pid_47184.ini"), Some(47184));
+        assert_eq!(pid_from_filename("other.ini"), None);
         assert!(super::door("ZY22").is_none(), "a real phone has none");
+    }
+
+    #[test]
+    fn vm_state_sends_expected_grpc_method_and_enum_tag() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let door = Door { port: listener.local_addr().unwrap().port(), word: "tok".into() };
+        let phone = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut preface = vec![0; 24 + 9 + 12 + 9 + 4];
+            s.read_exact(&mut preface).unwrap();
+            // Read HEADERS + DATA for Pause (call 1)
+            let mut h1 = [0; 9];
+            s.read_exact(&mut h1).unwrap();
+            let mut hb = vec![0; h1[2] as usize + ((h1[1] as usize) << 8)];
+            s.read_exact(&mut hb).unwrap();
+            assert!(String::from_utf8_lossy(&hb).contains("setVmState"));
+            let mut d1 = [0; 9];
+            s.read_exact(&mut d1).unwrap();
+            let mut db = vec![0; d1[2] as usize];
+            s.read_exact(&mut db).unwrap();
+            // gRPC frame: 0 (uncompressed), length=2, proto field 1 varint 3 (PAUSED)
+            assert_eq!(db, [0, 0, 0, 0, 2, 0x08, 3]);
+            let mut reply = Vec::new();
+            frame(&mut reply, HEADERS, HEADERS_END | LAST, 1, &[0x88]);
+            s.write_all(&reply).unwrap();
+            // Read HEADERS + DATA for Shutdown (call 3, no reply required)
+            let mut h2 = [0; 9];
+            s.read_exact(&mut h2).unwrap();
+            let mut hb2 = vec![0; h2[2] as usize + ((h2[1] as usize) << 8)];
+            s.read_exact(&mut hb2).unwrap();
+            let mut d2 = [0; 9];
+            s.read_exact(&mut d2).unwrap();
+            let mut db2 = vec![0; d2[2] as usize];
+            s.read_exact(&mut db2).unwrap();
+            assert_eq!(db2, [0, 0, 0, 0, 2, 0x08, 5]);
+        });
+        let mut link = Link::open(&door).unwrap();
+        link.set_vm_state(VmState::Paused).unwrap();
+        link.set_vm_state(VmState::Shutdown).unwrap();
+        drop(link);
+        phone.join().unwrap();
     }
 
     fn message(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {

@@ -14,6 +14,7 @@ pub struct PhoneTabIds {
     name: Id,
     pub btn_back: Id,
     pub btn_home: Id,
+    pub btn_pause: Id,
     pub btn_stop: Id,
     /// What can be shown, while nothing is.
     list: Id,
@@ -31,6 +32,7 @@ pub enum PhoneAct {
     Start(String),
     Show(Device),
     Key(Button),
+    Pause(bool),
     Stop,
 }
 
@@ -40,6 +42,7 @@ pub struct PhoneTab {
     /// Waiting for the window to do it.
     pub acts: Vec<PhoneAct>,
     pub shown: Option<Device>,
+    pub paused: bool,
     phones: Option<Phones>,
     busy: Option<String>,
     failed: Option<String>,
@@ -58,6 +61,7 @@ pub(super) fn build_phone(ui: &mut Ui, side: Id, tab: Id, picture: &Shown, p: &P
     };
     let btn_back = button("Back", "The phone's Back");
     let btn_home = button("Home", "The phone's Home");
+    let btn_pause = button("Pause", "Pause this phone");
     let btn_stop = button("Close", "Close this phone");
     let name = ui.text(bar, Label::new("", f.sans_med, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).pad(4.0, 0.0, 4.0, 0.0));
     let list = ui.list(view, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(14.0, 12.0, crate::theme::SCROLL_CLEARANCE, 12.0).gap(8.0));
@@ -79,7 +83,7 @@ pub(super) fn build_phone(ui: &mut Ui, side: Id, tab: Id, picture: &Shown, p: &P
     );
     ui.set_name(screen, "The phone's screen");
     ui.set_visible(view, false);
-    PhoneTabIds { tab, view, bar, name, btn_back, btn_home, btn_stop, list, screen, rows: Vec::new() }
+    PhoneTabIds { tab, view, bar, name, btn_back, btn_home, btn_pause, btn_stop, list, screen, rows: Vec::new() }
 }
 
 /// Where a phone of this size is drawn in `r`: whole, in the middle, with room for its edge.
@@ -92,7 +96,7 @@ fn place(r: Rect, (w, h): (f32, f32)) -> Rect {
 
 impl PhoneTab {
     pub fn new(picture: Shown) -> PhoneTab {
-        PhoneTab { on: false, acts: Vec::new(), shown: None, phones: None, busy: None, failed: None, picture }
+        PhoneTab { on: false, acts: Vec::new(), shown: None, paused: false, phones: None, busy: None, failed: None, picture }
     }
 
     /// The place on the phone's screen at a point of the window, as parts of its width and height.
@@ -132,9 +136,10 @@ impl RelayUiState {
         match said {
             Said::Phones(phones) => t.phones = Some(phones),
             Said::Busy(what) => (t.busy, t.failed) = (Some(what), None),
-            Said::Shown(device) => (t.shown, t.busy, t.failed) = (Some(device), None, None),
+            Said::Shown(device) => (t.shown, t.paused, t.busy, t.failed) = (Some(device), false, None, None),
+            Said::Paused(on) => t.paused = on,
             Said::Ended(why) => {
-                (t.shown, t.busy, t.failed) = (None, None, why);
+                (t.shown, t.paused, t.busy, t.failed) = (None, false, None, why);
                 *t.picture.borrow_mut() = None;
                 t.acts.push(PhoneAct::Look);
             }
@@ -158,10 +163,21 @@ impl RelayUiState {
         ui.set_name(i.tab, if t.on { "Phone tab, selected" } else { "Phone tab" });
         ui.set_visible(i.view, t.on);
         let shown = t.shown.is_some();
+        let is_emu = t.shown.as_ref().is_some_and(Device::is_emulator);
         ui.set_visible(i.bar, shown);
+        ui.set_visible(i.btn_pause, is_emu);
+        ui.set_text(i.btn_pause, if t.paused { "Resume" } else { "Pause" });
+        ui.set_name(i.btn_pause, if t.paused { "Resume this phone" } else { "Pause this phone" });
+        ui.set_fill(i.btn_pause, Some(if t.paused { p.accent } else { p.surface }));
+        ui.set_color(i.btn_pause, if t.paused { p.on_accent } else { p.body });
         ui.set_visible(i.screen, shown);
         ui.set_visible(i.list, !shown);
-        ui.set_text(i.name, t.shown.as_ref().map_or("", |d| d.name.as_str()));
+        let label = match (&t.shown, t.paused) {
+            (Some(d), true) => format!("{} \u{b7} paused", d.name),
+            (Some(d), false) => d.name.clone(),
+            (None, _) => String::new(),
+        };
+        ui.set_text(i.name, &label);
     }
 
     fn list_phones(&mut self, ui: &mut Ui, ids: &mut Ids) {
@@ -210,6 +226,7 @@ impl RelayUiState {
             }
             _ if id == t.btn_back => PhoneAct::Key(Button::Back),
             _ if id == t.btn_home => PhoneAct::Key(Button::Home),
+            _ if id == t.btn_pause => PhoneAct::Pause(!self.phone_tab.paused),
             _ if id == t.btn_stop => PhoneAct::Stop,
             _ => match t.rows.iter().find(|r| r.0 == id) {
                 Some(r) => r.1.clone(),
@@ -270,6 +287,17 @@ mod tests {
         assert!((on.w / on.h - 0.45).abs() < 0.01 && on.y >= r.y && on.bottom() <= r.bottom());
         assert_eq!(state.phone_tab.at(r, on.x + on.w / 2.0, on.y + on.h / 2.0), Some((0.5, 0.5)));
         assert_eq!(state.phone_tab.at(r, on.x - on.w, on.y), None);
+        let pause = ids.phone_tab.btn_pause;
+        assert!(ui.nodes[pause].visible);
+        assert!(state.handle_phone_tab_click(&mut ui, &mut ids, pause));
+        assert_eq!(std::mem::take(&mut state.phone_tab.acts), [PhoneAct::Pause(true)]);
+        state.hear_phone(&mut ui, &mut ids, Said::Paused(true));
+        assert_eq!(ui.nodes[pause].text(), "Resume");
+        assert!(ui.nodes[ids.phone_tab.name].text().contains("paused"));
+        assert!(state.handle_phone_tab_click(&mut ui, &mut ids, pause));
+        assert_eq!(std::mem::take(&mut state.phone_tab.acts), [PhoneAct::Pause(false)]);
+        state.hear_phone(&mut ui, &mut ids, Said::Paused(false));
+        assert_eq!(ui.nodes[pause].text(), "Pause");
 
         // Session and back: the phone is still there, and nothing is looked for again.
         let session = ids.pages.tab_session;

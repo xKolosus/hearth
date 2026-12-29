@@ -6,7 +6,7 @@
 //! sent or asked for while the tab is hidden. An emulator that Hearth started ends with Hearth; one that ran before is
 //! left running.
 
-use crate::emulator_link::{self, door, Link, Picture};
+use crate::emulator_link::{self, door, Link, Picture, VmState};
 use hearth_core::hide_console_window;
 use std::collections::VecDeque;
 use std::io::Read;
@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 /// A phone's first start on a slow PC takes minutes.
 const LONGEST_START: Duration = Duration::from_secs(600);
+/// Wait for a Hearth-started emulator to save its QuickBoot snapshot and exit cleanly before forcing it closed.
+const CLEAN_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+/// Pause a Hearth-started emulator once the Phone tab has been hidden this long so it uses zero idle CPU.
+const AUTO_PAUSE_AFTER: Duration = Duration::from_secs(5);
 /// Pictures alike in a row until it asks only now and then.
 const STILL_AFTER: u32 = 6;
 const STILL_EVERY: Duration = Duration::from_millis(700);
@@ -52,6 +56,8 @@ pub enum Said {
     /// What it does while there is no picture yet.
     Busy(String),
     Shown(Device),
+    /// Whether the shown emulator's VM is paused by the person.
+    Paused(bool),
     /// Nothing is shown any more; and why, when that was not asked for.
     Ended(Option<String>),
 }
@@ -66,6 +72,8 @@ pub enum Want {
     Up(f32, f32),
     Key(Button),
     Text(String),
+    /// Pause or resume the shown emulator's VM (`0%` idle CPU and trimmed RAM when paused).
+    Pause(bool),
     /// Shows it no longer; an emulator that Hearth started ends.
     Stop,
 }
@@ -118,6 +126,12 @@ pub struct PhoneScreen {
 struct Watch {
     /// The tab is on the screen.
     seen: AtomicBool,
+    /// Hearth itself started the shown emulator: auto-pause it when the tab is hidden.
+    own_emulator: AtomicBool,
+    /// Manually paused by the person: stays paused until they resume or touch it.
+    paused: AtomicBool,
+    /// Automatically paused while the tab was hidden: resumes immediately when the tab returns.
+    auto_paused: AtomicBool,
     /// Rises when another phone is shown or none: the picture thread of an earlier one ends.
     round: AtomicU64,
     /// The person touched it: pictures come at once again.
@@ -134,7 +148,9 @@ impl PhoneScreen {
         let (say, said) = mpsc::channel();
         let watch = Arc::new(Watch::default());
         let w = watch.clone();
-        std::thread::spawn(move || Hand { places, say, watch: w, sdk: None, shown: None, link: None, down: None, started: None }.work(wants));
+        std::thread::spawn(move || {
+            Hand { places, say, watch: w, sdk: None, shown: None, link: None, down: None, started: None, started_serial: None }.work(wants)
+        });
         PhoneScreen { want, said, watch }
     }
 
@@ -168,6 +184,8 @@ struct Hand {
     down: Option<((f32, f32), Instant)>,
     /// The emulator Hearth started: it ends with it.
     started: Option<Arc<Mutex<Child>>>,
+    /// Serial of the emulator Hearth started, so shutdown can save its QuickBoot snapshot cleanly.
+    started_serial: Option<String>,
 }
 
 impl Hand {
@@ -190,6 +208,7 @@ impl Hand {
                 }
                 Want::Show(device) => self.show(device),
                 Want::Down(x, y) => {
+                    self.wake_if_paused();
                     self.down = Some(((x, y), Instant::now()));
                     self.finger(x, y, true);
                 }
@@ -203,6 +222,7 @@ impl Hand {
                     }
                 }
                 Want::Key(key) => {
+                    self.wake_if_paused();
                     let sent = self.link.as_mut().map(|(link, _)| link.key(key.names().1).is_ok());
                     if sent != Some(true) {
                         self.link = None;
@@ -210,6 +230,7 @@ impl Hand {
                     }
                 }
                 Want::Text(text) => {
+                    self.wake_if_paused();
                     let plain: String = text.chars().filter(|c| (' '..='~').contains(c)).collect();
                     let sent = !plain.is_empty() && self.link.as_mut().is_some_and(|(link, _)| link.text(&plain).is_ok());
                     if let (false, Some(text)) = (sent, typed(&text)) {
@@ -217,8 +238,12 @@ impl Hand {
                         self.input(&["text", &text]);
                     }
                 }
+                Want::Pause(on) => self.set_paused(on),
                 Want::Stop => {
                     self.watch.round.fetch_add(1, SeqCst);
+                    self.watch.own_emulator.store(false, SeqCst);
+                    self.watch.paused.store(false, SeqCst);
+                    self.watch.auto_paused.store(false, SeqCst);
                     (self.shown, self.link) = (None, None);
                     self.end_started();
                     let _ = self.say.send(Said::Ended(None));
@@ -291,7 +316,7 @@ impl Hand {
         let sdk = phones.sdk.ok_or("This PC has no Android SDK that Hearth finds.")?;
         let before: Vec<String> = phones.connected.into_iter().map(|d| d.serial).collect();
         let _ = self.say.send(Said::Busy("Starting the phone. The first time takes a few minutes.".into()));
-        let args = ["-avd", name, "-no-window", "-no-audio", "-no-boot-anim", "-no-metrics", "-gpu", "host"];
+        let args = emulator_start_args(name);
         let child = self.emulator(&sdk, &args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         let child = Arc::new(Mutex::new(child.map_err(|e| format!("The phone did not start: {e}"))?));
         self.started = Some(child.clone());
@@ -305,6 +330,7 @@ impl Hand {
             let Some(new) = devices(&listed).into_iter().find(|d| d.is_emulator() && !before.contains(&d.serial)) else { continue };
             let up = run(&mut tool(&adb(&sdk), &["-s", &new.serial, "shell", "getprop", "sys.boot_completed"]), 15);
             if up.is_ok_and(|t| t.trim() == "1") {
+                self.started_serial = Some(new.serial.clone());
                 self.show(Device { name: name.to_string(), ..new });
                 return Ok(());
             }
@@ -318,6 +344,10 @@ impl Hand {
         }
         let Some(sdk) = self.sdk.clone() else { return };
         let round = self.watch.round.fetch_add(1, SeqCst) + 1;
+        let own = self.started_serial.as_deref() == Some(device.serial.as_str());
+        self.watch.own_emulator.store(own, SeqCst);
+        self.watch.paused.store(false, SeqCst);
+        self.watch.auto_paused.store(false, SeqCst);
         *self.watch.picture.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shown = Some(device.clone());
         self.link = door(&device.serial).and_then(|d| Link::open(&d).ok()).zip(self.pixels());
@@ -333,6 +363,33 @@ impl Hand {
         });
     }
 
+    fn set_paused(&mut self, on: bool) {
+        let Some(serial) = self.shown.as_ref().filter(|d| d.is_emulator()).map(|d| d.serial.clone()) else { return };
+        self.watch.auto_paused.store(false, SeqCst);
+        if on {
+            self.watch.paused.store(true, SeqCst);
+            if pause_vm(&serial) {
+                let _ = self.say.send(Said::Paused(true));
+            } else {
+                self.watch.paused.store(false, SeqCst);
+            }
+        } else {
+            let _ = resume_vm(&serial);
+            self.watch.paused.store(false, SeqCst);
+            let _ = self.say.send(Said::Paused(false));
+        }
+    }
+
+    fn wake_if_paused(&mut self) {
+        if self.watch.paused.load(SeqCst) {
+            self.set_paused(false);
+        } else if self.watch.auto_paused.swap(false, SeqCst) {
+            if let Some(serial) = self.shown.as_ref().filter(|d| d.is_emulator()).map(|d| d.serial.as_str()) {
+                let _ = resume_vm(serial);
+            }
+        }
+    }
+
     fn input(&self, args: &[&str]) {
         if let (Some(sdk), Some(d)) = (&self.sdk, &self.shown) {
             let mut all = vec!["-s", d.serial.as_str(), "shell", "input"];
@@ -343,14 +400,41 @@ impl Hand {
     }
 
     fn end_started(&mut self) {
+        let serial = self.started_serial.take();
         let Some(child) = self.started.take() else { return };
         let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
-        // Its launcher and the phone itself are two processes: both go.
+        // Ask QEMU to shut down cleanly first so QuickBoot saves its snapshot (next start ~30 s instead of 3 min).
+        if let Some(serial) = serial.as_deref() {
+            let asked = door(serial)
+                .and_then(|d| Link::open(&d).ok())
+                .is_some_and(|mut link| {
+                    let _ = link.set_vm_state(VmState::Running);
+                    link.set_vm_state(VmState::Shutdown).is_ok()
+                });
+            if !asked {
+                if let Some(sdk) = &self.sdk {
+                    let _ = run(&mut tool(&adb(sdk), &["-s", serial, "emu", "kill"]), 5);
+                }
+            }
+            let deadline = Instant::now() + CLEAN_SHUTDOWN_WAIT;
+            while Instant::now() < deadline {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        // Its launcher and the phone itself are two processes: both go if graceful shutdown did not finish in time.
         #[cfg(windows)]
         let _ = run(&mut tool(Path::new("taskkill"), &["/T", "/F", "/PID", &child.id().to_string()]), 10);
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Headless flags that stay compatible with every AVD's existing QuickBoot snapshot.
+fn emulator_start_args(name: &str) -> [&str; 8] {
+    ["-avd", name, "-no-window", "-no-audio", "-no-boot-anim", "-no-metrics", "-gpu", "host"]
 }
 
 /// What to do next: a finger's way is only as long as its newest place, and what was typed goes at once.
@@ -376,18 +460,34 @@ fn screen_size(said: &str) -> Option<(u32, u32)> {
 /// The emulator's screen as it changes, until another round begins or its door shuts.
 fn live_pictures(serial: &str, watch: &Watch, round: u64) {
     let current = || watch.round.load(SeqCst) == round;
+    let mut hidden_since: Option<Instant> = None;
     while current() {
+        if watch.paused.load(SeqCst) {
+            hidden_since = None;
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
         if !watch.seen.load(SeqCst) {
+            if watch.own_emulator.load(SeqCst) && !watch.auto_paused.load(SeqCst) {
+                let since = *hidden_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= AUTO_PAUSE_AFTER && pause_vm(serial) {
+                    watch.auto_paused.store(true, SeqCst);
+                }
+            }
             std::thread::sleep(Duration::from_millis(30));
             continue;
+        }
+        hidden_since = None;
+        if watch.auto_paused.swap(false, SeqCst) {
+            let _ = resume_vm(serial);
         }
         let side = watch.side.load(SeqCst).clamp(320, 2_400);
         let Some(mut link) = door(serial).and_then(|d| Link::open(&d).ok()) else { return };
         if link.pictures(side).is_err() {
             return;
         }
-        // Hidden, or drawn at another size: this stream ends and another begins when it is needed.
-        while current() && watch.seen.load(SeqCst) && watch.side.load(SeqCst).clamp(320, 2_400) == side {
+        // Hidden, paused, or drawn at another size: this stream ends and another begins when it is needed.
+        while current() && watch.seen.load(SeqCst) && !watch.paused.load(SeqCst) && watch.side.load(SeqCst).clamp(320, 2_400) == side {
             match link.waits(Duration::from_millis(100)) {
                 Ok(true) => match link.picture() {
                     Ok(picture) => *watch.picture.lock().unwrap_or_else(PoisonError::into_inner) = Some(picture),
@@ -400,13 +500,27 @@ fn live_pictures(serial: &str, watch: &Watch, round: u64) {
     }
 }
 
+fn pause_vm(serial: &str) -> bool {
+    let ok = door(serial).and_then(|d| Link::open(&d).ok()).is_some_and(|mut link| link.set_vm_state(VmState::Paused).is_ok());
+    if ok {
+        if let Some(pid) = emulator_link::pid(serial) {
+            emulator_link::trim_working_set(pid);
+        }
+    }
+    ok
+}
+
+fn resume_vm(serial: &str) -> bool {
+    door(serial).and_then(|d| Link::open(&d).ok()).is_some_and(|mut link| link.set_vm_state(VmState::Running).is_ok())
+}
+
 /// Asks for one picture after the other until another round begins.
 fn pictures(adb: &Path, serial: &str, say: &Sender<Said>, watch: &Watch, round: u64) {
     let (mut last, mut alike, mut failed) = (Vec::new(), 0u32, 0u32);
     let mut asked = Instant::now() - STILL_EVERY;
     while watch.round.load(SeqCst) == round {
         let rests = alike >= STILL_AFTER && asked.elapsed() < STILL_EVERY && !watch.touched.load(SeqCst);
-        if !watch.seen.load(SeqCst) || watch.picture.lock().unwrap_or_else(PoisonError::into_inner).is_some() || rests {
+        if !watch.seen.load(SeqCst) || watch.paused.load(SeqCst) || watch.picture.lock().unwrap_or_else(PoisonError::into_inner).is_some() || rests {
             std::thread::sleep(Duration::from_millis(15));
             continue;
         }
@@ -577,6 +691,14 @@ mod tests {
         assert_eq!(typed("a b"), Some("'a%sb'".into()));
         assert_eq!(typed("x'; reboot; '"), Some("'x'\\'';%sreboot;%s'\\'''".into()));
         assert_eq!(typed("é\n"), None);
+    }
+
+    #[test]
+    fn emulator_launch_keeps_snapshot_compatible_headless_flags() {
+        let args = emulator_start_args("hearth-phone");
+        assert!(args.windows(2).any(|w| w == ["-avd", "hearth-phone"]));
+        assert!(args.contains(&"-no-window") && args.contains(&"-no-audio") && args.contains(&"-no-boot-anim") && args.contains(&"-no-metrics"));
+        assert!(args.windows(2).any(|w| w == ["-gpu", "host"]));
     }
     /// With the phone app open on a running emulator: `HEARTH_LIVE_SDK` is its SDK, `HEARTH_JOB_PICTURES` gets what it showed.
     #[test]
