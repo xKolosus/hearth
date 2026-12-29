@@ -116,6 +116,8 @@ pub struct DiffView {
     /// The answer the panel was opened for, and whether it is the one shown.
     turn: Option<TurnTrees>,
     on_turn: bool,
+    /// The changes are being read again while shown: what is on screen stays until there is something newer.
+    again: bool,
     /// The last request's number, and the one whose answer is awaited.
     seq: u64,
     waiting: Option<u64>,
@@ -136,6 +138,7 @@ impl Default for DiffView {
             wanted: None,
             turn: None,
             on_turn: false,
+            again: false,
             seq: 0,
             waiting: None,
         }
@@ -216,6 +219,7 @@ impl DiffView {
             _ => None,
         };
         self.keep_file = self.chosen_path();
+        self.again = matches!(self.files, Files::Ready(_)) && !matches!(self.patch, Patch::Loading);
         let (checkout, begun) = (self.checkout()?, self.target.as_ref()?.begun);
         Some(self.request(Job::Changes { checkout, begun }))
     }
@@ -283,13 +287,21 @@ impl DiffView {
                 self.filters = filter_choices(&loaded.changes.commits);
                 self.filters.splice(1..1, self.turn.clone().map(CommitFilter::Turn));
                 let keep = self.keep_commit.take();
+                // What one commit or one answer changed never changes again.
+                let settled = self.again && (self.on_turn || keep.is_some());
                 self.filter = keep
                     .and_then(|sha| {
                         self.filters.iter().position(|f| matches!(f, CommitFilter::Commit(c) if c.sha == sha))
                     })
                     .unwrap_or(usize::from(self.on_turn));
                 self.listing = Listing::Ready(loaded);
-                self.load_filter()
+                if settled && self.filter != 0 {
+                    self.again = false;
+                    return None;
+                }
+                let next = self.load_filter();
+                self.again = false;
+                next
             }
             Answer::CommitFiles(Ok(files)) => self.files_arrived(files),
             Answer::CommitFiles(Err(e)) => {
@@ -297,7 +309,12 @@ impl DiffView {
                 None
             }
             Answer::Patch(Ok(text)) => {
-                self.patch = Patch::Ready(PatchView::new(&text));
+                let mut fresh = PatchView::new(&text);
+                // "Show all" stays pressed for the same file.
+                if matches!(&self.patch, Patch::Ready(old) if old.total() > crate::patch_lines::SHOWN_LINES && !old.is_cut()) {
+                    fresh.show_all();
+                }
+                self.patch = Patch::Ready(fresh);
                 None
             }
             Answer::Patch(Err(e)) => {
@@ -307,12 +324,33 @@ impl DiffView {
         }
     }
 
+    /// The session whose changes are shown.
+    pub fn session(&self) -> Option<&str> {
+        self.target.as_ref().map(|t| t.session_id.as_str())
+    }
+
+    /// How many files the session changed, once known.
+    pub fn changed(&self) -> Option<usize> {
+        match &self.listing {
+            Listing::Ready(loaded) => Some(loaded.changes.files.len()),
+            _ => None,
+        }
+    }
+
     /// The line under the panel's title: the checkout, and the base once known.
     pub fn subtitle(&self) -> String {
         let Some(target) = &self.target else { return String::new() };
         match &self.listing {
             Listing::Ready(loaded) => format!("{} \u{b7} against {}", target.checkout.display(), loaded.base),
             _ => target.checkout.display().to_string(),
+        }
+    }
+
+    /// The same beside the conversation, which already names the checkout: only the base.
+    pub fn compared(&self) -> String {
+        match &self.listing {
+            Listing::Ready(loaded) => format!("Compared with {}", loaded.base),
+            _ => String::new(),
         }
     }
 
@@ -339,7 +377,7 @@ impl DiffView {
         match &self.patch {
             Patch::None => None,
             Patch::Loading => Some("Reading the patch\u{2026}".into()),
-            Patch::Unchanged(name) => Some(format!("{name} has no changes. The files on the left do.")),
+            Patch::Unchanged(name) => Some(format!("{name} has no changes. The files listed here do.")),
             Patch::Failed(e) => Some(format!("git could not read the patch: {e}")),
             Patch::Ready(view) if view.is_empty() => Some("git shows no changed lines in this file.".into()),
             Patch::Ready(view) if view.is_binary() => {
@@ -407,9 +445,11 @@ impl DiffView {
             .and_then(|path| files.iter().position(|f| f.path == path))
             .or((!files.is_empty()).then_some(0));
         let path = chosen.map(|i| files[i].path.clone());
+        let same = self.again && path.is_some() && path == self.chosen_path() && matches!(self.patch, Patch::Ready(_));
         self.files = Files::Ready(files);
         self.file = chosen;
         match path {
+            Some(path) if same => self.ask_patch(path),
             Some(path) => self.request_patch(path),
             None => {
                 self.patch = Patch::None;
@@ -425,12 +465,17 @@ impl DiffView {
     }
 
     fn request_patch(&mut self, file: PathBuf) -> Option<Request> {
+        self.patch = Patch::Loading;
+        self.ask_patch(file)
+    }
+
+    /// Asks for `file`'s patch and leaves the one shown where it is until then.
+    fn ask_patch(&mut self, file: PathBuf) -> Option<Request> {
         let scope = match &self.listing {
             Listing::Ready(loaded) => self.filters.get(self.filter)?.scope(&loaded.changes.fork_point),
             _ => return None,
         };
         let checkout = self.checkout()?;
-        self.patch = Patch::Loading;
         Some(self.request(Job::Patch { checkout, scope, file }))
     }
 }
@@ -440,6 +485,24 @@ mod tests {
     use super::*;
     use crate::patch_lines::SHOWN_LINES;
     use std::path::Path;
+
+    #[test]
+    fn reading_again_keeps_what_is_shown_until_there_is_something_newer() {
+        let mut view = DiffView::default();
+        let first = view.open(target("s"));
+        let patch = view.take(first.seq, Answer::Changes(Ok(loaded()))).unwrap();
+        assert!(matches!(view.patch(), Patch::Loading), "a file just opened has nothing to show yet");
+        view.take(patch.seq, Answer::Patch(Ok("@@ -1 +1 @@\n+one".into())));
+        let again = view.reload().unwrap();
+        assert!(view.notice().is_none() && matches!(view.patch(), Patch::Ready(_)));
+        let patch = view.take(again.seq, Answer::Changes(Ok(loaded()))).unwrap();
+        assert!(matches!(view.patch(), Patch::Ready(_)), "no flicker while git reads");
+        view.take(patch.seq, Answer::Patch(Ok("@@ -1 +1 @@\n+two".into())));
+        assert!(matches!(view.patch(), Patch::Ready(p) if p.shown()[1].text == "+two"));
+        // Another file has nothing to keep.
+        view.choose_file(1).unwrap();
+        assert!(matches!(view.patch(), Patch::Loading));
+    }
 
     #[test]
     fn it_opens_on_what_one_answer_changed_even_without_a_main_branch() {
@@ -534,6 +597,7 @@ mod tests {
         assert_eq!(view.file(), Some(0));
         assert_eq!(view.notice(), None);
         assert_eq!(view.subtitle(), "D:/code/demo \u{b7} against main");
+        assert_eq!(view.compared(), "Compared with main");
         assert_eq!(view.patch(), &Patch::Loading);
 
         assert_eq!(view.take(next.seq, Answer::Patch(Ok("@@ -1 +1 @@\n-a\n+b".into()))), None);

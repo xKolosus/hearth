@@ -126,6 +126,45 @@ fn esc_or_close_closes_it() {
 }
 
 #[test]
+fn it_stands_in_the_tab_goes_large_and_comes_back_without_reading_again() {
+    let (mut ui, mut panel) = panel();
+    ui.size = (1420.0, 860.0);
+    let root = ui.root;
+    let slot = ui.column(root, Style::new().size(420.0, 700.0));
+    panel.open_beside(&mut ui, target("D:/code/demo"), slot);
+    settle(&mut ui, &mut panel);
+    ui.layout();
+    let (dialog, list, patch, large) = {
+        let w = widgets(&panel);
+        (w.root, w.file_list, w.patch_list, w.large)
+    };
+    let inside = |ui: &Ui, id: Id| ui.nodes[id].rect.x >= ui.nodes[slot].rect.x && ui.nodes[id].rect.right() <= ui.nodes[slot].rect.right();
+    assert!(!ui.is_open(dialog) && !panel.is_large() && panel.beside_session() == Some("s-1"));
+    assert!(inside(&ui, list) && inside(&ui, patch) && ui.nodes[patch].rect.y > ui.nodes[list].rect.y, "the files stand above");
+    assert_eq!(ui.nodes[list].rect.h, 2.0 * FILE_ROW_H, "as tall as its files");
+    assert!(ui.nodes[patch].rect.h > 200.0);
+
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(large)));
+    ui.layout();
+    assert!(ui.is_open(dialog) && panel.is_large() && !panel.is_waiting());
+    assert!(ui.nodes[patch].rect.x > ui.nodes[list].rect.x && ui.nodes[list].rect.h > 200.0, "side by side");
+    assert_eq!(panel.files.borrow().len(), 2);
+
+    // Esc, and it is back in the tab with what it showed.
+    ui.close(dialog);
+    assert!(panel.handle(&mut ui, UiEvent::Closed(dialog)));
+    assert!(!panel.is_large() && panel.is_open() && !panel.is_waiting());
+    assert_eq!((panel.files.borrow().len(), panel.beside_session()), (2, Some("s-1")));
+
+    // A comment sent from the tab leaves the changes where they are.
+    let send = widgets(&panel).send_review;
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(send)));
+    assert!(panel.is_open() && matches!(panel.take_action(), Some(DiffAction::SendReview { .. })));
+    panel.leave_tab(&mut ui);
+    assert!(!panel.is_open() && panel.files.borrow().is_empty());
+}
+
+#[test]
 fn a_folder_outside_git_is_said_plainly() {
     let (mut ui, mut panel) = panel();
     panel.open(&mut ui, target("D:/notes/plain-folder"));

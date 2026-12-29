@@ -122,6 +122,7 @@ pub use context_menus_actions::{
 #[allow(unused_imports)]
 pub use gallery::{canonical_gallery_stem, deduplicate_gallery};
 pub(crate) use ask_card::answer_button;
+pub(crate) use pages::hang;
 pub(crate) use sections::ends_asking;
 pub use turn_card::{LandState, TurnButton};
 pub use titlebar::{TitlebarOutcome, TitlebarPopKind};

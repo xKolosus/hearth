@@ -15,7 +15,8 @@ pub struct Limits {
 }
 
 pub const SIDEBAR: Limits = Limits { min: 220.0, default: 248.0, max: 420.0 };
-pub const INSPECTOR: Limits = Limits { min: 240.0, default: 276.0, max: 520.0 };
+/// At its narrowest its four tabs fit.
+pub const INSPECTOR: Limits = Limits { min: 264.0, default: 276.0, max: 520.0 };
 /// The Inspector while it shows a page, which needs more room than its lists.
 pub const PAGES: Limits = Limits { min: 360.0, default: 560.0, max: 1000.0 };
 pub const DIFF_FILES: Limits = Limits { min: 200.0, default: 300.0, max: 480.0 };
@@ -346,13 +347,13 @@ mod tests {
     fn the_inspector_gives_way_first_and_the_centre_keeps_its_room() {
         let both = [true, true];
         assert_eq!(fit([248.0, 276.0], both, 1420.0), [248.0, 276.0]);
-        // The smallest window: the default sidebar, and the Inspector at its minimum.
-        assert_eq!(fit([248.0, 276.0], both, 1020.0), [248.0, 241.0]);
-        assert_eq!(fit([420.0, 520.0], both, 1020.0), [249.0, 240.0]);
+        // The smallest window: the Inspector at its minimum, and a sidebar that gave way a little.
+        assert_eq!(fit([248.0, 276.0], both, 1020.0), [225.0, 264.0]);
+        assert_eq!(fit([420.0, 520.0], both, 1020.0), [225.0, 264.0]);
         assert_eq!(fit([420.0, 520.0], [true, false], 1020.0), [420.0, 520.0]);
         for w in (1020..2200).step_by(7) {
             let w = w as f32;
-            for chosen in [[220.0, 240.0], [420.0, 520.0], [300.0, 520.0], [420.0, 240.0]] {
+            for chosen in [[220.0, 264.0], [420.0, 520.0], [300.0, 520.0], [420.0, 264.0]] {
                 let [s, i] = fit(chosen, both, w);
                 assert!(w - RAIL - 2.0 - s - i >= CENTRE_MIN, "{w}: {s} {i}");
                 assert!(s >= SIDEBAR.min && i >= INSPECTOR.min && s <= chosen[0] && i <= chosen[1]);

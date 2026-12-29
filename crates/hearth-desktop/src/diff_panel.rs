@@ -1,6 +1,7 @@
-//! The diff panel, like T3 Code's: a large dialog over the window with the per-turn filter on top, the session's
-//! changed files on the left, the chosen file's syntax-colored patch on the right, and an interactive review bar
-//! at the bottom to send line-pinned feedback back to the ongoing session, copy the path, or revert the file.
+//! The diff panel, like T3 Code's: the per-turn filter on top, the session's changed files, the chosen file's
+//! syntax-colored patch, and an interactive review bar at the bottom. It stands beside the conversation in the
+//! Inspector's Changes tab (files above the patch), or large over the window (files left of it): the same widgets move.
+//! The bar is to send line-pinned feedback back to the ongoing session, copy the path, or revert the file.
 //! It draws a [`DiffView`] and runs its git jobs on a [`DiffWorker`]; the window only opens it, passes it events,
 //! polls it, and drains [`DiffPanel::take_action`]. Its widgets are made the first time it opens, so a window that
 //! never shows a diff pays nothing for it.
@@ -16,7 +17,7 @@ use hearth_core::git::{FileChange, Reverted, Unsaved};
 use hyperpane::canvas::{Canvas, Color, Rect};
 use hyperpane::text::{register_font, shape, Font, TextRun};
 use hyperpane::widgets::{
-    Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
+    Align, Ellipsis, Field, Id, Kind, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
 use crate::controller::panels::DIFF_FILES;
 use std::cell::RefCell;
@@ -25,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 /// Room left around the dialog, so it reads as over the window and not as a new view.
 const MARGIN: f32 = 48.0;
@@ -37,6 +39,10 @@ const FILE_ROW_H: f32 = 26.0;
 const LINE_ROW_H: f32 = 18.0;
 /// Diff lines: code at the secondary size keeps long patches dense.
 const PATCH_SIZE: f32 = TEXT_SECONDARY;
+/// The file list above the patch: at most so many rows, the rest scrolls.
+const STACKED_ROWS: usize = 7;
+/// Changes shown beside a working agent are read again this often at most, and never more than a tenth of the time.
+const AGAIN_AFTER: Duration = Duration::from_secs(3);
 const REVIEW_CONTEXT_LINES: usize = 30;
 const REVIEW_BEFORE_SELECTED: usize = 10;
 
@@ -97,7 +103,13 @@ struct LineRowData {
 type RowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<LineRowData>>>>>;
 
 struct Widgets {
+    /// The dialog, and what stands in it or in the tab.
     root: Id,
+    content: Id,
+    title: Id,
+    large: Id,
+    files_line: Id,
+    turn_word: Id,
     subtitle: Id,
     close: Id,
     filter_slot: Id,
@@ -148,6 +160,13 @@ pub struct DiffPanel {
     pending_action: Option<DiffAction>,
     /// The turn filter's list (the app's shared picker, over the dialog).
     pickers: Pickers,
+    /// The tab's place for it; `None` while it is large.
+    beside: Option<Id>,
+    /// The tab it went large from, and goes back to.
+    from_tab: Option<Id>,
+    /// When the last reading began, and how long it took.
+    read_at: Option<Instant>,
+    read_took: Duration,
 }
 
 impl DiffPanel {
@@ -175,6 +194,10 @@ impl DiffPanel {
             selected_line: Rc::new(RefCell::new(None)),
             pending_action: None,
             pickers: Pickers::new(palette),
+            beside: None,
+            from_tab: None,
+            read_at: None,
+            read_took: Duration::ZERO,
         }
     }
 
@@ -215,17 +238,118 @@ impl DiffPanel {
 
     /// Opens the panel on `target`, sized to the window, and reads its changes.
     pub fn open(&mut self, ui: &mut Ui, target: DiffTarget) {
-        let root = self.ensure_widgets(ui);
-        size_to_window(ui, root);
-        self.set_files_width(ui, self.files_w);
-        *self.selected_line.borrow_mut() = None;
-        let request = self.view.open(target);
-        self.forget_question();
-        self.start(ui, Some(request));
-        ui.open(root);
+        self.from_tab = self.beside.or(self.from_tab);
+        self.open_in(ui, target, None);
         // The file list takes the keyboard, so Up and Down move between files at once.
         if let Some(w) = &self.widgets {
             ui.focus(Some(w.file_list), false);
+        }
+    }
+
+    /// Opens it in the Inspector's tab, whose place is `slot`. The keyboard stays where it is.
+    pub fn open_beside(&mut self, ui: &mut Ui, target: DiffTarget, slot: Id) {
+        self.from_tab = None;
+        self.open_in(ui, target, Some(slot));
+    }
+
+    fn open_in(&mut self, ui: &mut Ui, target: DiffTarget, slot: Option<Id>) {
+        self.ensure_widgets(ui);
+        self.place(ui, slot);
+        *self.selected_line.borrow_mut() = None;
+        let request = self.view.open(target);
+        self.forget_question();
+        self.read_at = Some(Instant::now());
+        self.start(ui, Some(request));
+    }
+
+    /// Puts what it shows in the tab (`slot`) or in the dialog. Nothing is read again.
+    fn place(&mut self, ui: &mut Ui, slot: Option<Id>) {
+        let Some(w) = &self.widgets else { return };
+        let (root, beside) = (w.root, slot.is_some());
+        self.pickers.close(ui);
+        self.beside = slot;
+        crate::ui::hang(ui, w.content, slot.unwrap_or(root), 0);
+        ui.set_visible(w.content, true);
+        ui.nodes[w.body].kind = if beside { Kind::Column } else { Kind::Row };
+        ui.mark_dirty(w.body);
+        for id in [w.title, w.close, w.files_edge, w.turn_word] {
+            ui.set_visible(id, !beside);
+        }
+        ui.set_visible(w.files_line, beside);
+        ui.set_text(w.subtitle, &if beside { self.view.compared() } else { self.view.subtitle() });
+        ui.set_text(w.large, if beside { "Larger" } else { "Smaller" });
+        ui.set_name(w.large, if beside { "Show the changes large" } else { "Show the changes beside the conversation" });
+        ui.set_visible(w.large, beside || self.from_tab.is_some());
+        if beside {
+            ui.close(root);
+            self.stack_files(ui);
+        } else {
+            size_to_window(ui, root);
+            let list = w.file_list;
+            ui.nodes[list].style.h = Len::Fill(1.0);
+            self.set_files_width(ui, self.files_w);
+            ui.open(root);
+        }
+        self.fit_filter(ui);
+        ui.damage_all();
+    }
+
+    /// The file list above the patch is as tall as its files, up to [`STACKED_ROWS`].
+    fn stack_files(&self, ui: &mut Ui) {
+        let (Some(w), true) = (&self.widgets, self.beside.is_some()) else { return };
+        let rows = self.files.borrow().len().clamp(1, STACKED_ROWS);
+        let style = &mut ui.nodes[w.file_list].style;
+        (style.w, style.h) = (Len::Fill(1.0), Len::Px(rows as f32 * FILE_ROW_H));
+        ui.mark_dirty(w.file_list);
+    }
+
+    fn fit_filter(&self, ui: &mut Ui) {
+        if let Some((slot, filter)) = self.widgets.as_ref().and_then(|w| Some((w.filter_slot, w.filter?))) {
+            let w = if self.beside.is_some() { Len::Fill(1.0) } else { Len::Px(FILTER_W) };
+            ui.nodes[filter].style.w = w;
+            ui.nodes[slot].style.w = if self.beside.is_some() { Len::Fill(1.0) } else { Len::Auto };
+            ui.mark_dirty(filter);
+            ui.mark_dirty(slot);
+        }
+    }
+
+    /// Whether it stands large over the window.
+    pub fn is_large(&self) -> bool {
+        self.view.session().is_some() && self.beside.is_none()
+    }
+
+    /// The session shown in the tab.
+    pub fn beside_session(&self) -> Option<&str> {
+        self.beside.and(self.view.session())
+    }
+
+    /// How many files the shown session changed, once known.
+    pub fn changed(&self) -> Option<usize> {
+        self.view.changed()
+    }
+
+    /// Whether the tab may read its changes again now: not in the middle of reading, a question or a press.
+    pub fn may_read_again(&self, ui: &Ui) -> bool {
+        let rested = self.read_at.is_none_or(|at| at.elapsed() >= AGAIN_AFTER.max(self.read_took * 10));
+        rested && !self.is_waiting() && ui.pressed.is_none() && self.pickers.open_trigger().is_none() && !matches!(self.revert, RevertBar::Ask { .. })
+    }
+
+    /// Reads the shown changes again; what is on screen stays until the answer is there.
+    pub fn read_again(&mut self, ui: &mut Ui) {
+        let request = self.view.reload();
+        if request.is_some() {
+            self.read_at = Some(Instant::now());
+            self.start(ui, request);
+        }
+    }
+
+    /// Empties the tab: no session is chosen, or another one is.
+    pub fn leave_tab(&mut self, ui: &mut Ui) {
+        if self.beside.is_some() && self.view.session().is_some() {
+            self.closed(ui);
+            if let Some(w) = &self.widgets {
+                ui.set_visible(w.content, false);
+            }
         }
     }
 
@@ -239,12 +363,23 @@ impl DiffPanel {
         self.view.show_turn(turn);
     }
 
-    /// Closes the panel (its Close button; Esc and a press outside close it through [`DiffPanel::handle`]).
+    /// Closes the dialog (its Close button; Esc and a press outside close it through [`DiffPanel::handle`]). What came
+    /// from the tab goes back there.
     pub fn close(&mut self, ui: &mut Ui) {
+        if self.beside.is_some() {
+            return;
+        }
         if let Some(w) = &self.widgets {
             ui.close(w.root);
         }
-        self.closed(ui);
+        self.put_away(ui);
+    }
+
+    fn put_away(&mut self, ui: &mut Ui) {
+        match self.from_tab.take() {
+            Some(slot) if self.view.session().is_some() => self.place(ui, Some(slot)),
+            _ => self.closed(ui),
+        }
     }
 
     /// A run of `session_id` ended: read the changes again if the panel shows that session.
@@ -260,6 +395,9 @@ impl DiffPanel {
         let reverted = self.poll_revert(ui);
         let Some((seq, answer)) = self.worker.poll() else { return reverted };
         let next = self.view.take(seq, answer);
+        if let Some(at) = self.read_at.filter(|_| next.is_none()) {
+            self.read_took = at.elapsed();
+        }
         self.start(ui, next);
         true
     }
@@ -363,6 +501,7 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
+        let large = w.large;
         let (revert_act, revert_close) = (w.revert_act, w.revert_close);
         match self.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(id) if Some(id) == filter => {
@@ -378,7 +517,20 @@ impl DiffPanel {
             _ => return true,
         }
         match ev {
-            UiEvent::Closed(id) if id == root => self.closed(ui),
+            // Moving into the tab closes the dialog too.
+            UiEvent::Closed(id) if id == root => {
+                if self.beside.is_none() {
+                    self.put_away(ui);
+                }
+            }
+            UiEvent::Clicked(id) if id == large => {
+                if self.beside.is_some() {
+                    self.from_tab = self.beside;
+                    self.place(ui, None);
+                } else {
+                    self.close(ui);
+                }
+            }
             UiEvent::Clicked(id) if id == close => self.close(ui),
             UiEvent::Clicked(id) if id == show_all => {
                 if self.view.show_all() {
@@ -454,6 +606,7 @@ impl DiffPanel {
     fn closed(&mut self, ui: &mut Ui) {
         self.pickers.close(ui);
         self.view.close();
+        self.from_tab = None;
         self.forget_question();
         self.worker.cancel();
         self.files.borrow_mut().clear();
@@ -487,10 +640,11 @@ impl DiffPanel {
     /// Shows the view as it stands.
     fn render(&mut self, ui: &mut Ui) {
         let Some(w) = self.widgets.as_mut() else { return };
-        ui.set_text(w.subtitle, &self.view.subtitle());
+        ui.set_text(w.subtitle, &if self.beside.is_some() { self.view.compared() } else { self.view.subtitle() });
 
         let labels: Vec<String> = self.view.filters().iter().map(CommitFilter::label).collect();
-        if labels != w.filter_labels || w.filter.is_none() {
+        let fresh = w.filter.is_none();
+        if labels != w.filter_labels || fresh {
             rebuild_filter(ui, w, &mut self.pickers, labels);
         }
         if let Some(filter) = w.filter {
@@ -532,6 +686,12 @@ impl DiffPanel {
         ui.set_text(w.patch_notice, patch_notice.as_deref().unwrap_or(""));
         ui.set_visible(w.patch_notice, patch_notice.is_some());
         let line_count = lines.len();
+        // A pinned line that says something else now is no longer the one the person chose.
+        let moved = self.selected_line.borrow().is_some_and(|i| self.lines.borrow().get(i) != lines.get(i));
+        if moved {
+            *self.selected_line.borrow_mut() = None;
+            ui.select_row(w.patch_list, None);
+        }
         *self.lines.borrow_mut() = lines;
         if self.selected_line.borrow().is_some_and(|i| i >= line_count) {
             *self.selected_line.borrow_mut() = None;
@@ -547,6 +707,10 @@ impl DiffPanel {
         ui.set_text(w.cut_text, cut_note.as_deref().unwrap_or(""));
         ui.set_visible(w.cut_bar, cut_note.is_some());
         ui.set_text(w.review_hint, &review_hint_text(*self.selected_line.borrow(), chosen_path.as_deref()));
+        self.stack_files(ui);
+        if fresh {
+            self.fit_filter(ui);
+        }
     }
 }
 
@@ -629,35 +793,38 @@ fn build(
         Style::new().size(MIN_W, MIN_H).fill(p.surface).border(1.0, p.line).radius(RADII.composer),
     );
     ui.set_name(root, "Session changes");
+    let content = ui.column(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
 
     let header = ui.row(
-        root,
+        content,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(46.0)).pad(16.0, 0.0, 12.0, 0.0).gap(10.0).cross(Align::Center),
     );
-    ui.text(header, Label::new("Changes", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
+    let title = ui.text(header, Label::new("Changes", f.sans_semi, TEXT_TITLE, p.ink), Style::new());
     let subtitle = ui.text(
         header,
         Label::new("", f.tab, TEXT_SECONDARY, p.muted).ellipsis(Ellipsis::Middle),
         Style::new().w(Len::Fill(1.0)),
     );
+    let small = Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control);
+    let large = ui.button(header, ghost_btn("Larger", f.sans_med, TEXT_UI, p.body, p), small);
     let close = ui.button(
         header,
         btn("Close \u{b7} Esc", f.sans_med, TEXT_UI, p.body, p.surface_hover),
         Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control).border(1.0, p.line),
     );
     ui.set_name(close, "Close the changes");
-    divider(ui, root, p);
+    divider(ui, content, p);
 
     let filter_row = ui.row(
-        root,
+        content,
         Style::new().w(Len::Fill(1.0)).h(Len::Px(42.0)).pad(16.0, 0.0, 16.0, 0.0).gap(8.0).cross(Align::Center),
     );
-    ui.text(filter_row, Label::new("Turn", f.sans_med, TEXT_UI, p.muted), Style::new());
+    let turn_word = ui.text(filter_row, Label::new("Turn", f.sans_med, TEXT_UI, p.muted), Style::new());
     let filter_slot = ui.row(filter_row, Style::new().cross(Align::Center));
-    divider(ui, root, p);
+    divider(ui, content, p);
 
     let revert_bar = ui.row(
-        root,
+        content,
         Style::new().w(Len::Fill(1.0)).pad(16.0, 8.0, 12.0, 8.0).gap(8.0).cross(Align::Center).fill(p.surface_alt),
     );
     let revert_text = ui.paragraph(revert_bar, Paragraph::new("", f.sans, TEXT_UI, p.body), Style::new().w(Len::Fill(1.0)));
@@ -666,12 +833,12 @@ fn build(
     let revert_close = ui.button(revert_bar, ghost_btn("Close", f.sans_med, TEXT_UI, p.body, p), bar_btn);
 
     let notice = ui.paragraph(
-        root,
+        content,
         Paragraph::new("", f.sans, TEXT_UI, p.body),
         Style::new().w(Len::Fill(1.0)).pad(16.0, 16.0, 16.0, 16.0),
     );
 
-    let body = ui.row(root, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    let body = ui.row(content, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     let file_list = ui.virtual_list(
         body,
         0,
@@ -681,6 +848,8 @@ fn build(
         Style::new().w(Len::Px(DIFF_FILES.default)).h(Len::Fill(1.0)).fill(p.bg),
     );
     ui.set_name(file_list, "Changed files");
+    let files_line = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+    ui.set_visible(files_line, false);
     let files_edge = ui.splitter(body, Split::Vertical, p.line);
     ui.set_name(files_edge, "Resize the file list");
     let patch_col = ui.column(body, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)).fill(p.bg));
@@ -756,7 +925,7 @@ fn build(
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
+        root, content, title, large, files_line, turn_word, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
         revert_bar, revert_text, revert_act, revert_close,
     }

@@ -228,7 +228,51 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        self.diff_panel.open(ui, DiffTarget { session_id: sel.id.clone(), checkout, begun: sel.started_at });
+        self.show_changes(ui, DiffTarget { session_id: sel.id.clone(), checkout, begun: sel.started_at });
+    }
+
+    /// Shows `target`'s changes in the Inspector's tab, or large when there is no room beside the conversation.
+    pub(crate) fn show_changes(&mut self, ui: &mut Ui, target: DiffTarget) {
+        if self.state.page_fits_beside(ui, &self.ids) && self.state.selected_session_id.as_deref() == Some(target.session_id.as_str()) {
+            self.state.show_changes_tab(ui, &self.ids);
+            self.changes_read = self.state.selected_session().map(|s| s.updated_at);
+            self.diff_panel.open_beside(ui, target, self.ids.pages.changes);
+            self.follow_changes(ui);
+        } else {
+            self.diff_panel.open(ui, target);
+        }
+    }
+
+    /// Keeps the Changes tab on the chosen session, and reads its changes again when the session went on. Cheap when
+    /// nothing changed: it runs after each frame.
+    pub(crate) fn follow_changes(&mut self, ui: &mut Ui) {
+        if !self.state.changes_seen() {
+            self.changes_read = None;
+            return;
+        }
+        if self.diff_panel.is_large() {
+            return;
+        }
+        let chosen = self.state.selected_session().and_then(|s| {
+            let folder = || self.state.snapshot.repos.iter().find(|r| r.name == s.repo).and_then(|r| r.path.clone());
+            let same = self.diff_panel.beside_session() == Some(s.id.as_str());
+            let target = if same { None } else { Some((s.id.clone(), s.cwd.clone().or_else(folder)?, s.started_at)) };
+            Some((s.updated_at, target))
+        });
+        let some = chosen.is_some();
+        match chosen {
+            None => self.diff_panel.leave_tab(ui),
+            Some((at, Some((session_id, checkout, begun)))) => {
+                self.changes_read = Some(at);
+                self.diff_panel.open_beside(ui, DiffTarget { session_id, checkout, begun }, self.ids.pages.changes);
+            }
+            Some((at, None)) if self.changes_read != Some(at) && self.diff_panel.may_read_again(ui) => {
+                self.changes_read = Some(at);
+                self.diff_panel.read_again(ui);
+            }
+            Some(_) => {}
+        }
+        self.state.tell_changes(ui, &self.ids, some, self.diff_panel.changed().filter(|_| some));
     }
 
     /// What the app does when a run ends: say how, show a new session once it exists, and start the next

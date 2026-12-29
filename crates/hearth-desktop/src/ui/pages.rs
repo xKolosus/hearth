@@ -1,4 +1,4 @@
-//! The Inspector's tabs: Session (its sections), Phone (`phone_tab`) and Pages, the HTML pages of the session and websites (`site`),
+//! The Inspector's tabs: Session (its sections), Changes (`diff_panel` stands in it), Phone (`phone_tab`) and Pages, the HTML pages of the session and websites (`site`),
 //! shown beside the conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
 
 use super::inspector::AuxFileRow;
@@ -12,6 +12,10 @@ const BODY_AT: usize = 2;
 
 pub struct PagesIds {
     pub tab_session: Id,
+    pub tab_changes: Id,
+    /// Where the changes stand, and what is said there while no session is chosen.
+    pub changes: Id,
+    changes_none: Id,
     pub tab_pages: Id,
     /// What the Pages tab shows: the list, or the bar, the note and the page.
     pub(crate) view: Id,
@@ -37,26 +41,34 @@ pub struct PagesIds {
 pub struct PagesState {
     /// The Pages tab is the one shown.
     pub on: bool,
+    /// The Changes tab is.
+    pub changes: bool,
+    /// How many files the session changed, once known.
+    pub changed: Option<usize>,
     session: Option<String>,
     count: usize,
     sig: Option<u64>,
 }
 
 /// The tabs' row, above everything else in the Inspector.
-pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::Fonts) -> ((Id, Id), Id) {
-    let row = ui.row(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(8.0, 0.0, 8.0, 0.0).gap(4.0).cross(Align::Center));
+pub(super) fn build_tabs(ui: &mut Ui, side: Id, p: &Palette, f: &crate::theme::Fonts) -> ([Id; 3], Id) {
+    let row = ui.row(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(38.0)).pad(4.0, 0.0, 4.0, 0.0).gap(2.0).cross(Align::Center));
     ui.set_name(row, "Inspector tabs");
     let mut tab = |name: &str| {
-        let style = Style::new().h(Len::Px(28.0)).pad(11.0, 0.0, 11.0, 0.0).radius(RADII.control);
+        let style = Style::new().h(Len::Px(28.0)).pad(7.0, 0.0, 7.0, 0.0).radius(RADII.control);
         ui.button(row, ghost_btn(name, f.sans_med, TEXT_UI, p.body, p), style)
     };
-    let tabs = ((tab("Session"), tab("Pages")), tab("Phone"));
+    let tabs = ([tab("Session"), tab("Changes"), tab("Pages")], tab("Phone"));
     ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
     tabs
 }
 
 /// The Pages tab's content, under the tabs.
-pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f: &crate::theme::Fonts) -> PagesIds {
+pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: [Id; 3], p: &Palette, f: &crate::theme::Fonts) -> PagesIds {
+    let changes = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    ui.set_name(changes, "Changes of this session");
+    let changes_none = ui.text(changes, Label::new("Choose a session to see what it changed.", f.sans, TEXT_SECONDARY, p.body), Style::new().pad(14.0, 14.0, 14.0, 8.0));
+    ui.set_visible(changes, false);
     let view = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.set_name(view, "Pages of this session");
     let mut site = super::site::build_site(ui, view, p, f);
@@ -107,11 +119,11 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: (Id, Id), p: &Palette, f:
     ui.set_visible(open, false);
     ui.set_visible(note, false);
     ui.set_visible(btn_page, false);
-    PagesIds { tab_session: tabs.0, tab_pages: tabs.1, view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
+    PagesIds { tab_session: tabs[0], tab_changes: tabs[1], changes, changes_none, tab_pages: tabs[2], view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
-pub(super) fn hang(ui: &mut Ui, id: Id, parent: Id, at: usize) {
+pub(crate) fn hang(ui: &mut Ui, id: Id, parent: Id, at: usize) {
     if ui.nodes[id].parent == Some(parent) {
         return;
     }
@@ -131,9 +143,9 @@ pub(super) fn is_page(path: &Path) -> bool {
 }
 
 impl RelayUiState {
-    /// A page or a website is open in the tab, so the Inspector takes the page's width.
+    /// A page, a website or the changes are open in the tab, so the Inspector takes a page's width.
     pub fn page_beside(&self) -> bool {
-        self.pages.on && (self.artifact_preview.in_tab() || (self.site.open && !self.site.large))
+        self.pages.changes || self.pages.on && (self.artifact_preview.in_tab() || (self.site.open && !self.site.large))
     }
 
     /// Whether the engine should run the preview's page: also while its tab is behind the Session one, so coming back
@@ -147,8 +159,29 @@ impl RelayUiState {
         self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.aux_shows() && self.pages.on))
     }
 
+    /// The Changes tab can be seen now.
+    pub fn changes_seen(&self) -> bool {
+        self.pages.changes && self.view == ViewMode::Focus && self.aux_shows()
+    }
+
+    /// Shows the Changes tab, and the Inspector when it is closed.
+    pub fn show_changes_tab(&mut self, ui: &mut Ui, ids: &Ids) {
+        self.show_pages_tab(ui, ids, false);
+        self.pages.changes = true;
+        self.sync_pages(ui, ids);
+    }
+
+    /// Whether a session's changes stand in the tab, and how many files they are.
+    pub fn tell_changes(&mut self, ui: &mut Ui, ids: &Ids, some: bool, changed: Option<usize>) {
+        ui.set_visible(ids.pages.changes_none, !some);
+        if self.pages.changed != changed {
+            self.pages.changed = changed;
+            self.sync_pages(ui, ids);
+        }
+    }
+
     /// The window has room for a page beside the conversation.
-    pub(super) fn page_fits_beside(&self, ui: &Ui, ids: &Ids) -> bool {
+    pub(crate) fn page_fits_beside(&self, ui: &Ui, ids: &Ids) -> bool {
         let side = if self.sidebar_hidden_manual { 0.0 } else { unzoom(ui.nodes[ids.side].rect.w) };
         self.view == ViewMode::Focus && unzoom(ui.size.0) - RAIL - 2.0 - side - CENTRE_MIN >= PAGES.min
     }
@@ -156,6 +189,7 @@ impl RelayUiState {
     /// Shows Pages or Session, and the Inspector when it is closed.
     pub fn show_pages_tab(&mut self, ui: &mut Ui, ids: &Ids, on: bool) {
         self.pages.on = on;
+        self.pages.changes = false;
         self.phone_tab.on = false;
         if !self.show_aux_pane {
             self.toggle_aux_pane(ui, ids);
@@ -166,13 +200,13 @@ impl RelayUiState {
 
     /// The tab beside, for the arrow keys: it takes the keyboard too.
     pub fn step_tabs(&mut self, ui: &mut Ui, ids: &mut Ids, right: bool) {
-        let tabs = [ids.pages.tab_session, ids.pages.tab_pages, ids.phone_tab.tab];
-        let now = if self.phone_tab.on { 2 } else { usize::from(self.pages.on) };
-        let to = (now + if right { 1 } else { 2 }) % 3;
-        if to == 2 {
-            self.show_phone_tab(ui, ids);
-        } else {
-            self.show_pages_tab(ui, ids, to == 1);
+        let tabs = ids.inspector_tabs();
+        let now = if self.phone_tab.on { 3 } else if self.pages.on { 2 } else { usize::from(self.pages.changes) };
+        let to = (now + if right { 1 } else { 3 }) % 4;
+        match to {
+            1 => self.show_changes_tab(ui, ids),
+            3 => self.show_phone_tab(ui, ids),
+            _ => self.show_pages_tab(ui, ids, to == 2),
         }
         ui.focus(Some(tabs[to]), true);
     }
@@ -203,12 +237,20 @@ impl RelayUiState {
         let count = self.pages.count;
         let pages = if count == 0 { "Pages".to_string() } else { format!("Pages {count}") };
         ui.set_text(t.tab_pages, &pages);
-        for (id, on, name) in [(t.tab_session, !self.pages.on && !self.phone_tab.on, "Session"), (t.tab_pages, self.pages.on, pages.as_str())] {
+        // The count needs the width that the tab has only while it is open.
+        let changes = match self.pages.changed.filter(|_| self.pages.changes) {
+            Some(n) if n > 0 => format!("Changes {n}"),
+            _ => "Changes".to_string(),
+        };
+        ui.set_text(t.tab_changes, &changes);
+        let session = !self.pages.on && !self.pages.changes && !self.phone_tab.on;
+        for (id, on, name) in [(t.tab_session, session, "Session"), (t.tab_changes, self.pages.changes, changes.as_str()), (t.tab_pages, self.pages.on, pages.as_str())] {
             ui.set_fill(id, on.then_some(p.selection));
             ui.set_color(id, if on { p.ink } else { p.body });
             ui.set_name(id, &format!("{name} tab{}", if on { ", selected" } else { "" }));
         }
-        ui.set_visible(ids.aux_list, !self.pages.on && !self.phone_tab.on);
+        ui.set_visible(ids.aux_list, session);
+        ui.set_visible(t.changes, self.pages.changes);
         self.sync_phone(ui, ids);
         ui.set_visible(t.view, self.pages.on || self.site.large);
         ui.set_visible(t.list, !beside && !self.site.open);

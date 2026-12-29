@@ -188,7 +188,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        self.diff_panel.open(
+        self.show_changes(
             ui,
             DiffTarget {
                 session_id: sel.id.clone(),

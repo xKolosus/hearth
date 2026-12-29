@@ -148,6 +148,8 @@ pub(crate) struct HearthApp {
     pub(crate) model_lists: ModelLists,
     /// What the selected session changed, over the window while open.
     pub(crate) diff_panel: DiffPanel,
+    /// The last activity of the session whose changes the tab has read; `None` once it is out of sight.
+    pub(crate) changes_read: Option<Option<chrono::DateTime<chrono::Utc>>>,
     /// Per-project worktrees sheet, over the window while open.
     pub(crate) worktrees_panel: WorktreesPanel,
     /// Background cleanup for the active session's worktree (`handle_clean_worktree`).
@@ -315,6 +317,7 @@ impl HearthApp {
             run_choices: RunChoices::default(),
             model_lists,
             diff_panel,
+            changes_read: None,
             worktrees_panel,
             worktree_clean_rx: None,
             turn_watch: Default::default(),
@@ -2770,6 +2773,69 @@ mod tests {
         (ui, app)
     }
 
+    #[test]
+    fn the_changes_stand_beside_the_conversation_and_follow_the_session() {
+        let tmp = TempStateDir::new("changes-tab");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1420.0, 860.0);
+        let folder = tmp.paths.hearth_state_dir.join("plain");
+        fs::create_dir_all(folder.join("src")).unwrap();
+        let g = |args: &[&str]| hearth_core::git::git(&folder, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        fs::write(folder.join("src/lib.rs"), "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n").unwrap();
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        fs::write(folder.join("src/lib.rs"), "/// The sum, or the most there is.\npub fn add(a: u32, b: u32) -> u32 {\n    a.saturating_add(b)\n}\n").unwrap();
+        fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+        for s in &mut app.state.snapshot.all_sessions {
+            s.cwd = Some(folder.clone());
+        }
+        app.open_diff_panel(&mut ui);
+        app.fit_panels(&mut ui);
+        ui.layout();
+        assert!(app.state.changes_seen() && !app.diff_panel.is_large() && ui.top_overlay().is_none());
+        assert_eq!(app.diff_panel.beside_session(), Some("long"));
+        let read = |ui: &mut Ui, app: &mut HearthApp| {
+            for _ in 0..1000 {
+                app.diff_panel.poll(ui);
+                app.follow_changes(ui);
+                if !app.diff_panel.is_waiting() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("git answered");
+        };
+        read(&mut ui, &mut app);
+        assert_eq!(ui.nodes[app.ids.pages.tab_changes].text(), "Changes 2");
+        app.zoom_pass.sync(&mut ui);
+        crate::ui::tests_jobs::picture(&mut ui, "changes-beside");
+        assert!(ui.nodes[app.ids.insp_messages_list].visible && widths(&ui, &app)[1] >= 360.0, "the conversation stays in sight");
+
+        // Another session: the tab shows that one's.
+        let other = app.state.snapshot.all_sessions.iter().find(|s| s.id != "long").unwrap().id.clone();
+        app.state.select_session(&mut ui, &mut app.ids, other.clone());
+        app.follow_changes(&mut ui);
+        assert_eq!(app.diff_panel.beside_session(), Some(other.as_str()));
+
+        // The arrows go through the four tabs.
+        let session = app.ids.pages.tab_session;
+        assert!(app.state.handle_pages_click(&mut ui, &app.ids, session) && !app.state.changes_seen());
+        app.state.step_tabs(&mut ui, &mut app.ids, true);
+        assert!(app.state.changes_seen());
+
+        // With no room beside, the changes open large, and the tab stays as it was.
+        app.state.show_pages_tab(&mut ui, &app.ids, false);
+        ui.size = (1020.0, 640.0);
+        ui.layout();
+        app.fit_panels(&mut ui);
+        ui.layout();
+        assert!(widths(&ui, &app)[2] >= 480.0, "the conversation keeps its room: {:?}", widths(&ui, &app));
+        app.open_diff_panel(&mut ui);
+        assert!(app.diff_panel.is_large() && !app.state.changes_seen());
+        read(&mut ui, &mut app);
+        crate::ui::tests_jobs::picture(&mut ui, "changes-large");
+    }
+
     /// Adds to `found` what is visible in `panel` and reaches past its sides.
     fn outside(ui: &Ui, panel: hyperpane::widgets::Id, what: &str, found: &mut Vec<String>) {
         let outer = ui.nodes[panel].rect;
@@ -2825,10 +2891,13 @@ mod tests {
         assert_eq!(HearthConfig::load_strict(&tmp.paths).unwrap().ui_sidebar_w, 248.0);
         // A smaller window squeezes the Inspector and gives the width back when it grows.
         drag(&mut ui, &mut app, aux, -124.0, 2);
-        for (w, inspector) in [(1100.0, 321.0), (1020.0, 241.0), (1420.0, 400.0)] {
+        for (w, inspector) in [(1100.0, 321.0), (1020.0, 264.0), (1420.0, 400.0)] {
             ui.size = (w, 860.0);
             app.fit_panels(&mut ui);
-            assert_eq!(widths(&ui, &app)[1], inspector, "at {w}");
+            ui.layout();
+            let now = widths(&ui, &app);
+            assert_eq!(now[1], inspector, "at {w}");
+            assert!(now[2] >= 480.0, "the conversation keeps its room at {w}: {now:?}");
         }
     }
 
@@ -2986,7 +3055,7 @@ mod tests {
                 }
                 let at = format!("{name} at {w}x{h}, {zoom}");
                 let [s, i, centre] = widths(&ui, &app);
-                assert!((220.0..=420.5).contains(&s) && (240.0..=520.5).contains(&i) && centre >= 479.0, "{at}: {s} {i} {centre}");
+                assert!((220.0..=420.5).contains(&s) && (264.0..=520.5).contains(&i) && centre >= 479.0, "{at}: {s} {i} {centre}");
                 outside(&ui, app.ids.side, &at, &mut found);
                 outside(&ui, app.ids.aux_pane, &at, &mut found);
                 // To look at them: set HEARTH_PANEL_PICTURES to a folder.

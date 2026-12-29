@@ -411,6 +411,11 @@ pub struct Ids {
 }
 
 impl Ids {
+    /// The Inspector's tabs, from left to right.
+    pub fn inspector_tabs(&self) -> [Id; 4] {
+        [self.pages.tab_session, self.pages.tab_changes, self.pages.tab_pages, self.phone_tab.tab]
+    }
+
     /// Registers (or replaces) the context-menu target attached to `id`.
     pub fn set_context_target(&mut self, id: Id, target: super::ContextMenuTarget) {
         self.context_targets.insert(id, target);

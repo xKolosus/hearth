@@ -193,7 +193,7 @@ impl HearthApp {
             return true;
         }
         if self.state.view == ViewMode::Focus && !self.state.lightbox_open && !self.state.page_covers() {
-            let on_tab = ui.focused.is_some_and(|f| [self.ids.pages.tab_session, self.ids.pages.tab_pages, self.ids.phone_tab.tab].contains(&f));
+            let on_tab = ui.focused.is_some_and(|f| self.ids.inspector_tabs().contains(&f));
             if on_tab && mods == Mods::NONE && matches!(key, Key::Left | Key::Right) {
                 self.state.step_tabs(ui, &mut self.ids, key == Key::Right);
                 return true;
@@ -325,6 +325,7 @@ impl HearthApp {
         }
         // A resize may let a capped zoom grow back, or need it capped (cheap compare otherwise).
         self.apply_zoom(ui);
+        self.follow_changes(ui);
         self.fit_panels(ui);
         self.worktrees_panel.fit_to_window(ui);
         self.follow_feed_size(ui);
@@ -409,6 +410,9 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         self.diff_panel.poll(ui);
+        if picker::is_on_screen(ctx.hwnd() as isize) {
+            self.follow_changes(ui);
+        }
         self.poll_worktrees(ui);
         self.drain_worktree_clean(ui);
         self.drain_turns(ui);
@@ -600,6 +604,16 @@ impl HearthApp {
                 }
                 if id == self.ids.phone_tab.screen {
                     self.phone_clicked(ui);
+                    return;
+                }
+                if id == self.ids.pages.tab_changes {
+                    if self.state.page_fits_beside(ui, &self.ids) {
+                        self.state.show_changes_tab(ui, &self.ids);
+                        self.follow_changes(ui);
+                        self.fit_panels(ui);
+                    } else {
+                        self.open_diff_panel(ui);
+                    }
                     return;
                 }
                 if self.state.handle_phone_tab_click(ui, &mut self.ids, id) || self.state.handle_pages_click(ui, &self.ids, id) {

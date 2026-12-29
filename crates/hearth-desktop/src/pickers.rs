@@ -304,7 +304,6 @@ impl Pickers {
     }
 
     /// The trigger whose list is open, if one is.
-    #[cfg(test)]
     pub fn open_trigger(&self) -> Option<Id> {
         self.open.as_ref().map(|o| o.trigger)
     }
