@@ -2,7 +2,7 @@
 //! anything is written, and [`undo_revert`] puts it back.
 
 use super::diff::parse_numstat;
-use super::run::git;
+use super::run::{git, git_output};
 use std::path::{Path, PathBuf};
 
 /// What going back to the last commit would throw away. `None`: a file that has no lines to count.
@@ -32,10 +32,17 @@ fn content(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// Whether nothing was ever committed here: the branch has a name and no commit. A branch that git cannot read looks the
+/// same to `rev-parse`, but then it does not tell the name.
+fn has_no_commit(top: &Path) -> Result<bool, String> {
+    let head = git_output(top, &["rev-parse", "--verify", "-q", "HEAD"], &[], None)?;
+    Ok(head.status.code() == Some(1) && git(top, &["symbolic-ref", "-q", "HEAD"]).is_ok())
+}
+
 /// What [`revert_file`] would throw away, or why there is nothing to go back to.
 pub fn look_at_revert(top: &Path, file: &Path) -> Result<Unsaved, String> {
     let name = file.to_string_lossy();
-    if git(top, &["ls-tree", "HEAD", "--", &name]).unwrap_or_default().is_empty() {
+    if has_no_commit(top)? || git(top, &["ls-tree", "HEAD", "--", &name])?.is_empty() {
         return Err(format!("{} is new, so there is nothing to go back to. Delete it if you do not want it.", file.display()));
     }
     let changed = parse_numstat(&git(top, &["diff", "--no-renames", "--numstat", "-z", "HEAD", "--", &name])?);
@@ -76,6 +83,7 @@ pub fn undo_revert(done: &Reverted) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::run::tests::with_cap;
     use super::*;
 
     fn repo(dir: &Path) -> impl Fn(&[&str]) -> String + '_ {
@@ -132,6 +140,43 @@ mod tests {
         assert!(top.join(file).exists());
         undo_revert(&done).unwrap();
         assert!(!top.join(file).exists());
+    }
+
+    /// "It is new, delete it if you do not want it" is no thing to say of a file that git could not be asked about.
+    #[test]
+    fn a_file_is_not_called_new_when_git_gave_no_answer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (top, file) = (tmp.path(), Path::new("src/a.rs"));
+        let _g = repo(top);
+        std::fs::write(top.join(file), "mine\n").unwrap();
+        let slow = with_cap("ls-tree", std::time::Duration::ZERO, || revert_file(top, file)).unwrap_err();
+        assert!(slow.contains("took longer") && !slow.contains("is new"), "{slow}");
+        assert_eq!(std::fs::read_to_string(top.join(file)).unwrap(), "mine\n");
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let failed = look_at_revert(elsewhere.path(), file).unwrap_err();
+        assert!(failed.contains("not a git repository") && !failed.contains("is new"), "{failed}");
+    }
+
+    #[test]
+    fn every_file_is_new_before_the_first_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (top, file) = (tmp.path(), Path::new("a.rs"));
+        git(top, &["init", "-q", "-b", "main"]).unwrap();
+        std::fs::write(top.join(file), "mine\n").unwrap();
+        for staged in [false, true] {
+            if staged {
+                git(top, &["add", "a.rs"]).unwrap();
+            }
+            let why = revert_file(top, file).unwrap_err();
+            assert!(why.contains("is new") && !why.contains("HEAD"), "{why}");
+        }
+        assert_eq!(std::fs::read_to_string(top.join(file)).unwrap(), "mine\n");
+
+        // A branch that git cannot read had commits, so its files are not called new.
+        std::fs::write(top.join(".git/refs/heads/main"), "damaged\n").unwrap();
+        let why = look_at_revert(top, file).unwrap_err();
+        assert!(!why.contains("is new"), "{why}");
     }
 
     #[test]

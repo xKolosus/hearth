@@ -10,11 +10,12 @@ use super::{claim_alive, claim_task, door, is_alive, take, HeldTask, Order, Take
 use crate::claude::live::{live_pids_of, process_state, same_session};
 use crate::config::HearthConfig;
 use crate::ledger::Ledger;
+use crate::mailbox::{SessionProbe, SystemSessionProbe};
 use crate::model::Provider;
 use crate::path_key::{canonical_path, is_within, path_parts};
 use crate::paths::HearthPaths;
 use crate::runner::live_cli::{suits, Kept, Key};
-use crate::runner::{execute_held_run, execute_run_with_control, shown_in, Keeping};
+use crate::runner::{execute_held_run_with, execute_run_with_control, shown_in, Keeping};
 use crate::serve::{Client, Endpoint, Request, Response};
 use crate::session_guard::{agy_holders, agy_transcript};
 use chrono::{DateTime, Utc};
@@ -53,6 +54,8 @@ pub(super) struct World {
     pub(super) free_ram_mb: Box<dyn Fn() -> Option<u32> + Send + Sync>,
     /// Whether a build runs or waits in the queue.
     pub(super) builds: Box<dyn Fn() -> bool + Send + Sync>,
+    /// What says whether another program has a conversation open, before a new one is started for it.
+    pub(super) probe: Box<dyn SessionProbe>,
     pub(super) stays: Duration,
     pub(super) look_every: Duration,
     pub(super) settles_within: Duration,
@@ -65,6 +68,7 @@ impl World {
             bin: Box::new(crate::config::assistant_binary),
             free_ram_mb: Box::new(crate::os::free_ram_mb),
             builds: Box::new(move || builds_go_on(&paths)),
+            probe: Box::new(SystemSessionProbe),
             stays: STAYS,
             look_every: LOOK_EVERY,
             settles_within: SETTLES_WITHIN,
@@ -122,7 +126,7 @@ fn turn(paths: &HearthPaths, taken: Taken, kept: Option<(Kept, bool)>, world: &W
             *into.lock().unwrap_or_else(PoisonError::into_inner) = Seat::take(&all, &name, kept);
         });
         let keeping = Keeping { bin: &bin, kept, tell, room: &|| world.has_room(paths), park };
-        let _ = execute_held_run(request, &ledger, events, control, keeping);
+        let _ = execute_held_run_with(request, &ledger, events, control, keeping, world.probe.as_ref());
     });
     let seat = seat.lock().unwrap_or_else(PoisonError::into_inner).take();
     (ended, seat)

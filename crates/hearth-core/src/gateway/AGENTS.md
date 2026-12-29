@@ -35,8 +35,8 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
   the same example: change both.
 - `/projects`, `/diff`, `/project/files`, `/project/file`, `/project/diff` follow the same privacy rules: private projects
   and private subfolders return 404/empty and count in no number, no local absolute paths leave the PC, traversal and
-  `.git` paths are refused (400), sensitive files (`.env*`, `*.pem`, `*.key`, `serve.json`) are hidden without opening
-  them, and secrets are scrubbed before 64 KB truncation.
+  `.git` paths are refused (400), sensitive files (`git::is_sensitive_file`: keys, `.env*`, all in `.claude`, `.ssh`
+  and the like) are hidden without opening them, and secrets are scrubbed before 64 KB truncation.
 - `POST /worktree/clean` requires `Level::Full`, encryption, and an idempotency `mark`, and removes only Hearth-owned,
   clean, merged worktrees with no active session (never `force`).
 - A session that a phone begins (`POST /session/new`) asks before it acts: `skip_permissions` is false and the mode is
@@ -46,7 +46,8 @@ It runs as `hearth gateway-program`, which `serve/gateway_keeper.rs` starts and 
   a command (`runner::is_slash_command`), and only with the very model id that was chosen, never one that sounds like it. A
   message sent while it works is read when the answer is over.
 - A phone never commits: `bring_in.rs` calls `git::land_exactly`, never `git::land`, which commits what is not committed. It
-  brings in only the two commits the phone was shown, and nothing git says goes into an answer.
+  brings in only the two commits the phone was shown, and nothing git says goes into an answer. A merge that was stopped
+  halfway (`git::is_halfway_merge_error`) is told as that, never as "stays as it was".
 - A private folder of a project lies elsewhere in a worktree. Ask `live::is_shown` about every file of a checkout: it looks
   under the project's own folder too. `allowed_by_folder` alone shows it to the phone.
 - A session that a phone began is among the sessions before a scan finds it (`with_sessions`, `RecentNew`), and is asked the

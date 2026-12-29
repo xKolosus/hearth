@@ -53,7 +53,7 @@ impl Drop for Armed {
 /// would make up for something that a turn leaves running.
 pub(super) fn lowered(before: Option<u32>, control: &RunControl) -> Option<u32> {
     let before = before?;
-    Some(control.active_processes().map_or(before, |now| now.min(before)))
+    Some(control.active_non_console_processes().map_or(before, |now| now.min(before)))
 }
 
 impl AtWork {
@@ -65,7 +65,7 @@ impl AtWork {
         }
         let until = Instant::now() + CLEARS_WITHIN;
         loop {
-            match control.active_processes() {
+            match control.active_non_console_processes() {
                 Some(now) if now <= before => {
                     self.processes = Some(now);
                     return true;

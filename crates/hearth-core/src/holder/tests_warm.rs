@@ -7,6 +7,7 @@ use super::launch::new_held_dir;
 use super::warm::{builds_go_on, hand_to, warm_dir, World, SEAT};
 use super::*;
 use crate::config::HearthConfig;
+use crate::mailbox::{RunningProcess, SessionProbe};
 use crate::model::{LedgerRun, Provider};
 use crate::run_control::RunOutcome;
 use crate::run_mode::RunMode;
@@ -163,6 +164,24 @@ struct Pc {
     builds: AtomicBool,
 }
 
+/// A PC on which nobody else has a conversation open. The real one takes seconds to list its processes, and another agent
+/// that works on it is no business of a test.
+struct NobodyElse;
+
+impl SessionProbe for NobodyElse {
+    fn processes(&self) -> Result<Vec<RunningProcess>, String> {
+        Ok(Vec::new())
+    }
+
+    fn written_at(&self, _: &Path) -> Result<Option<chrono::DateTime<Utc>>, String> {
+        Ok(None)
+    }
+
+    fn holders(&self, _: &Path) -> Result<Vec<u32>, String> {
+        Ok(Vec::new())
+    }
+}
+
 struct Home {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -240,6 +259,7 @@ impl Home {
             }),
             free_ram_mb: Box::new(move || Some(ram.free_ram_mb.load(Ordering::SeqCst))),
             builds: Box::new(move || builds.builds.load(Ordering::SeqCst)),
+            probe: Box::new(NobodyElse),
             stays: self.stays,
             look_every: self.look_every,
             settles_within: self.settles_within,
@@ -713,7 +733,8 @@ fn antigravity_stays_for_the_next_message_too_and_its_hook_goes_only_with_it() {
     assert!(second.warm && second.outcome == RunOutcome::Completed);
     assert_eq!(second.pid(), first.pid());
     assert!(home.waits(AGYS) && leave_session(&home.paths, AGYS));
-    assert!(gone(first.pid()) && home.hooks() == 0 && !home.waits(AGYS));
+    assert!(!home.waits(AGYS));
+    wait_for("its end", || gone(first.pid()) && home.hooks() == 0);
 }
 
 #[test]
@@ -729,9 +750,10 @@ fn a_message_for_antigravity_that_needs_another_program_gets_a_new_one() {
         let first = home.send(home.agy("pid"));
         assert!(!first.warm && home.waits(AGYS), "{other:?}");
         let second = home.send(other.clone());
-        assert!(!second.warm && second.pid() != first.pid() && gone(first.pid()), "{other:?}");
+        assert!(!second.warm && second.pid() != first.pid(), "{other:?}");
+        wait_for("the first one's end", || gone(first.pid()));
         leave_all(&home.paths);
-        assert_eq!(home.hooks(), 0, "{other:?}");
+        wait_for("the end of its hook", || home.hooks() == 0);
     }
 }
 

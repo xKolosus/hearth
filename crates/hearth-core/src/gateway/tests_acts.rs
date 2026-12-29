@@ -6,7 +6,7 @@ use super::tests_tls::{a_certificate, ask, connect, get as get_tls, paired};
 use super::tests_watch::OPEN;
 use super::*;
 use crate::db::{HearthDb, WorktreeStatus};
-use crate::git::{create_task_worktree, git, SessionWorktree};
+use crate::git::{create_task_worktree, git, with_cap, SessionWorktree};
 use crate::holder::tests::StandIn;
 use crate::holder::HeldTask;
 use crate::model::{Provider, SessionRecord, WorkspaceSnapshot};
@@ -817,6 +817,25 @@ fn a_second_branch_is_refused_and_not_waited_for_while_one_is_brought_in() {
     assert_eq!(refused, Err((409, "Another branch is being brought in right now. Try again in a moment.".into())));
     drop(first);
     assert_eq!(live.land_worktree("shop", wanted).unwrap_err().0, 404);
+}
+
+/// It said that main stayed as it was, while main's folder was half merged.
+#[test]
+fn a_merge_that_was_stopped_halfway_is_told_as_that_and_names_no_folder() {
+    let shop = Shop::new();
+    let copy = shop.copy("Fix the till");
+    commit(&copy.path, "till.rs", "till\n");
+    commit(&shop.root, "main.rs", "main\n");
+    // git cannot take the merge back when it is stopped in this hook.
+    let hooks = shop.root.join(".git").join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-merge-commit"), "#!/bin/sh\nsleep 60\n").unwrap();
+    let heads = shop.heads(&copy);
+    let at = |key: &str| heads[key].as_str().unwrap().to_string();
+    let wanted = Landable { branch: copy.branch.clone(), head: at("head"), base_head: at("base_head") };
+    let live = LiveSource::new(shop.pc.p.clone(), NoQueue);
+    let refused = with_cap("merge", Duration::from_secs(5), || live.land_worktree("shop", wanted));
+    assert_eq!(refused, Err((409, "The merge was stopped halfway. Look at main on the PC.".into())));
 }
 
 #[test]

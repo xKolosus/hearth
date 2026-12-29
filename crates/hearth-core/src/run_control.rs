@@ -147,9 +147,9 @@ impl ProcessTree {
         }
     }
 
-    /// How many processes run in it now, itself among them. `None`: it cannot be told.
-    pub(crate) fn active_processes(&self) -> Option<u32> {
-        self.job.as_ref()?.active_processes()
+    /// How many programs run in it now, itself among them and the consoles behind them left out. `None`: it cannot be told.
+    pub(crate) fn active_non_console_processes(&self) -> Option<u32> {
+        self.job.as_ref()?.active_non_console_processes()
     }
 
     pub(crate) fn end(&mut self) {
@@ -342,9 +342,9 @@ impl RunControl {
         self.open_acp_input(stdin, takes_messages);
     }
 
-    /// [`ProcessTree::active_processes`] of the run's own.
-    pub(crate) fn active_processes(&self) -> Option<u32> {
-        self.lock().as_ref()?.active_processes()
+    /// [`ProcessTree::active_non_console_processes`] of the run's own.
+    pub(crate) fn active_non_console_processes(&self) -> Option<u32> {
+        self.lock().as_ref()?.active_non_console_processes()
     }
 
     /// How many commands go on in the background. The end of the last one begins a turn, whose end closes the input;

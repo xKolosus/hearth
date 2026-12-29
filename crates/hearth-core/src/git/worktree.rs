@@ -2,7 +2,7 @@
 //! live outside the repository, under `~/.hearth/worktrees/<repo>/<slug>`, so they never show in its `git status`.
 //! Removing one keeps its branch: the work stays reachable until someone deletes the branch on purpose.
 
-use super::run::git;
+use super::run::{git, try_git, Fail};
 use crate::paths::HearthPaths;
 use std::path::{Path, PathBuf};
 
@@ -233,7 +233,8 @@ fn own_named(repo: &Path) -> std::collections::HashSet<String> {
     said.lines().filter_map(name).collect()
 }
 
-/// How far each of `branches` is ahead of and behind `base`, in one call. Older gits cannot: then one call for each.
+/// How far each of `branches` is ahead of and behind `base`, in one call. Older gits cannot: then one call for each. None
+/// when git did not answer in time: many more calls would only take longer still.
 fn ahead_behind(repo: &Path, base: &str, branches: &[String]) -> std::collections::HashMap<String, (usize, usize)> {
     if branches.is_empty() {
         return Default::default();
@@ -242,13 +243,14 @@ fn ahead_behind(repo: &Path, base: &str, branches: &[String]) -> std::collection
     let format = format!("--format=%(refname) %(ahead-behind:{base})");
     let refs: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
     let args: Vec<&str> = ["for-each-ref", format.as_str()].into_iter().chain(refs.iter().map(String::as_str)).collect();
-    match git(repo, &args) {
+    match try_git(repo, &args, &[], None) {
         Ok(said) => said
             .lines()
             .filter_map(|l| l.strip_prefix("refs/heads/")?.split_once(' '))
             .filter_map(|(branch, counts)| Some((branch.to_string(), pair(counts)?)))
             .collect(),
-        Err(_) => branches
+        Err(Fail::TimedOut(_)) => Default::default(),
+        Err(Fail::Said(_)) => branches
             .iter()
             .filter_map(|b| {
                 let said = git(repo, &["rev-list", "--left-right", "--count", &format!("refs/heads/{b}...{base}")]).ok()?;
@@ -457,6 +459,19 @@ mod tests {
         assert_eq!(s("!!!"), None);
         assert!(s(&"a".repeat(200)).unwrap().len() <= MAX_SLUG);
         assert_eq!(WorktreeSlug::from_title("x").unwrap().branch(), "hearth/x");
+    }
+
+    #[test]
+    fn a_git_that_did_not_answer_about_all_branches_is_not_asked_about_each() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        git(repo, &["init", "-q", "-b", "main"]).unwrap();
+        git(repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        git(repo, &["branch", "work"]).unwrap();
+        let counts = || ahead_behind(repo, "refs/heads/main", &["work".to_string()]);
+        assert_eq!(counts().get("work"), Some(&(0, 0)));
+        let slow = crate::git::run::tests::with_cap("for-each-ref", std::time::Duration::ZERO, counts);
+        assert!(slow.is_empty(), "{slow:?}");
     }
 
     #[test]

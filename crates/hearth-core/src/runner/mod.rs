@@ -10,6 +10,7 @@ mod tests;
 mod tests_boxed;
 
 use crate::ledger::Ledger;
+use crate::mailbox::{OncePerPass, SessionProbe, SystemSessionProbe};
 use crate::model::{
     extract_png_paths, truncate_clean, LedgerRun, Provider, SessionRecord,
     SessionStatus,
@@ -375,7 +376,7 @@ pub(crate) fn guarded(
     when_open: WhenOpen,
     run: impl FnOnce(RunRequest, Option<Sender<RunEvent>>) -> Result<RunResult, String>,
 ) -> Result<RunResult, String> {
-    let claim = match claim_session(&req, paths, &when_open) {
+    let claim = match claim_session(&req, paths, &when_open, &SystemSessionProbe) {
         Ok(claim) => claim,
         Err(msg) => {
             send(&events, RunEvent::Failed(msg.clone()));
@@ -443,8 +444,8 @@ fn relay(
 
 /// Claims a resumed session for this run; a new session is claimed by [`relay`] once its id is known. A session
 /// open elsewhere gets the prompt in its inbox when `when_open` allows and its agent reads mail, and the run is
-/// refused either way.
-fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) -> Result<Option<SessionLock>, String> {
+/// refused either way. `probe` says what else runs on the PC.
+fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen, probe: &dyn SessionProbe) -> Result<Option<SessionLock>, String> {
     let Some(sid) = req.session_id.as_deref().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
     validate_session_id(sid)?;
     let check = match when_open {
@@ -452,7 +453,7 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen) ->
         WhenOpen::Mail { transcript } => session_guard::Check::Mail { transcript: transcript.as_deref() },
     };
     // One claim, one look at the process list whatever the signs ask.
-    let probe = crate::mailbox::OncePerPass::new(&crate::mailbox::SystemSessionProbe);
+    let probe = OncePerPass::new(probe);
     match session_guard::claim_checked(paths, req.provider, sid, &check, &probe, Utc::now()) {
         Ok(lock) => Ok(Some(lock)),
         Err(busy) => {
@@ -552,19 +553,21 @@ pub(crate) struct Keeping<'a> {
     pub(crate) park: Box<dyn FnOnce(Kept) + Send>,
 }
 
-/// [`execute_run_with_control`] for a turn of Claude Code or Antigravity in a holder.
-pub(crate) fn execute_held_run(
+/// [`execute_run_with_control`] for a turn of Claude Code or Antigravity in a holder. `probe` says whether another program
+/// has its conversation open.
+pub(crate) fn execute_held_run_with(
     req: RunRequest,
     ledger: &Ledger,
     events: Sender<RunEvent>,
     control: &RunControl,
     keeping: Keeping<'_>,
+    probe: &dyn SessionProbe,
 ) -> Result<RunResult, String> {
     let Keeping { bin, kept, tell, room, park } = keeping;
     let events = Some(events);
     let (live, claim) = match kept {
         Some(Kept { cli, lock }) => (Some(cli), Some(lock)),
-        None => match claim_session(&req, ledger.paths(), &sent_by(&req)) {
+        None => match claim_session(&req, ledger.paths(), &sent_by(&req), probe) {
             Ok(claim) => (None, claim),
             Err(msg) => {
                 send(&events, RunEvent::Failed(msg.clone()));
@@ -606,6 +609,18 @@ pub(crate) fn execute_held_run(
         send(&events, RunEvent::Finished { run: run.clone(), outcome });
         Ok(RunResult { run, outcome, reply })
     })
+}
+
+/// [`execute_held_run_with`] that asks this PC.
+#[cfg(test)]
+pub(crate) fn execute_held_run(
+    req: RunRequest,
+    ledger: &Ledger,
+    events: Sender<RunEvent>,
+    control: &RunControl,
+    keeping: Keeping<'_>,
+) -> Result<RunResult, String> {
+    execute_held_run_with(req, ledger, events, control, keeping, &SystemSessionProbe)
 }
 
 /// agy ends a turn whose tool its own settings refused as if all were well, only without an answer. That is no success.

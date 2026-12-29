@@ -74,6 +74,7 @@ mod imp {
         io: IoCounters,
     }
 
+    const JOB_OBJECT_BASIC_PROCESS_ID_LIST: i32 = 3;
     const JOB_OBJECT_BASIC_AND_IO_ACCOUNTING: i32 = 8;
     const JOB_OBJECT_EXTENDED_LIMIT: i32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
@@ -85,6 +86,12 @@ mod imp {
     const THREAD_SUSPEND_RESUME: u32 = 0x0002;
     const JOB_OBJECT_QUERY: u32 = 0x0004;
     const JOB_OBJECT_TERMINATE: u32 = 0x0008;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    /// What `OpenProcess` says for a pid no process has.
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    /// The list did not fit.
+    const ERROR_MORE_DATA: i32 = 234;
 
     #[repr(C)]
     #[derive(Default)]
@@ -99,7 +106,16 @@ mod imp {
     }
 
     /// Lets a program that was started frozen run.
-    fn let_run(process: u32) -> std::io::Result<()> {
+    fn let_run(child: &Child) -> std::io::Result<()> {
+        // SAFETY: the child's handle is live for the call and may do anything with its process.
+        if unsafe { NtResumeProcess(child.as_raw_handle() as *mut c_void) } == 0 {
+            return Ok(());
+        }
+        let_threads_run(child.id())
+    }
+
+    /// The same, thread by thread. Windows lists the threads of all programs for it, which takes some 30 ms.
+    pub(super) fn let_threads_run(process: u32) -> std::io::Result<()> {
         // SAFETY: plain calls; the snapshot is checked and closed, `entry` is a THREADENTRY32 with its size set, and
         // each thread handle is checked, used and closed.
         unsafe {
@@ -122,6 +138,40 @@ mod imp {
             CloseHandle(threads);
             if runs { Ok(()) } else { Err(std::io::Error::other("Windows did not let the program run")) }
         }
+    }
+
+    /// Whether process `pid` runs and is more than the console that Windows puts behind a program: that one comes a moment
+    /// after its program and goes a moment after it. What cannot be told counts as running.
+    fn is_no_console(pid: u32) -> bool {
+        // SAFETY: the handle is checked for null, used for two queries and closed; `name` holds as many characters as `len`
+        // says, and Windows writes back how many it used.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return std::io::Error::last_os_error().raw_os_error() != Some(ERROR_INVALID_PARAMETER);
+            }
+            let mut exit_code = 0u32;
+            let ended = GetExitCodeProcess(process, &mut exit_code) != 0 && exit_code != STILL_ACTIVE;
+            let mut name = [0u16; 1024];
+            let mut len = name.len() as u32;
+            let named = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(process);
+            !ended && !(named && is_console_host(&String::from_utf16_lossy(&name[..(len as usize).min(name.len())])))
+        }
+    }
+
+    /// Whether this is the console program in Windows' own folder. One of that name anywhere else is a program like any other.
+    pub(super) fn is_console_host(program: &str) -> bool {
+        let program = program.strip_prefix(r"\\?\").unwrap_or(program);
+        system_folder().is_some_and(|folder| program.to_lowercase() == format!(r"{folder}\conhost.exe").to_lowercase())
+    }
+
+    /// Such as `C:\Windows\System32`.
+    pub(super) fn system_folder() -> Option<String> {
+        let mut name = [0u16; 1024];
+        // SAFETY: `name` holds as many characters as said. The answer is how many were written, or how many it would take.
+        let len = unsafe { GetSystemDirectoryW(name.as_mut_ptr(), name.len() as u32) } as usize;
+        (len > 0 && len < name.len()).then(|| String::from_utf16_lossy(&name[..len]))
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -148,6 +198,16 @@ mod imp {
         fn Thread32Next(snapshot: *mut c_void, entry: *mut ThreadEntry) -> i32;
         fn OpenThread(access: u32, inherit: i32, thread: u32) -> *mut c_void;
         fn ResumeThread(thread: *mut c_void) -> u32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
+        fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, len: *mut u32) -> i32;
+        fn GetSystemDirectoryW(name: *mut u16, len: u32) -> u32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        /// Lets every thread of the process run. 0 when it did.
+        fn NtResumeProcess(process: *mut c_void) -> i32;
     }
 
     pub struct JobMeter {
@@ -227,7 +287,7 @@ mod imp {
             let mut child = cmd.spawn()?;
             before();
             let inside = self.assign(&child).is_ok();
-            if let Err(e) = let_run(child.id()) {
+            if let Err(e) = let_run(&child) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(e);
@@ -285,6 +345,43 @@ mod imp {
                 ) != 0
             };
             ok.then_some(acct.basic.active_processes)
+        }
+
+        /// [`JobMeter::active_processes`] without the consoles that Windows puts behind programs. Those come and go a little
+        /// later than the programs, so with them two looks at the same programs can give two counts.
+        pub fn active_non_console_processes(&self) -> Option<u32> {
+            Some(self.process_ids()?.into_iter().filter(|pid| is_no_console(*pid)).count() as u32)
+        }
+
+        fn process_ids(&self) -> Option<Vec<u32>> {
+            // Two 32-bit numbers, how many are in the job and how many are listed, then the ids, each as wide as a pointer.
+            const HEAD: usize = 8 / std::mem::size_of::<usize>();
+            let mut room = 64;
+            // More may start between two asks.
+            for _ in 0..8 {
+                let mut list = vec![0usize; HEAD + room];
+                // SAFETY: `list` is as long as said, and laid out as a JOBOBJECT_BASIC_PROCESS_ID_LIST with `room` ids.
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        self.handle,
+                        JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+                        list.as_mut_ptr().cast(),
+                        std::mem::size_of_val(&list[..]) as u32,
+                        std::ptr::null_mut(),
+                    ) != 0
+                };
+                if !ok && std::io::Error::last_os_error().raw_os_error() != Some(ERROR_MORE_DATA) {
+                    return None;
+                }
+                // SAFETY: the list begins with these two, and `usize` is aligned for them.
+                let listed = unsafe { *list.as_ptr().cast::<u32>().add(1) } as usize;
+                // A full list may not be all of them.
+                if ok && listed < room {
+                    return Some(list[HEAD..HEAD + listed].iter().map(|pid| *pid as u32).collect());
+                }
+                room *= 2;
+            }
+            None
         }
 
         pub fn usage(&self) -> Option<JobUsage> {
@@ -363,6 +460,9 @@ mod imp {
         pub fn active_processes(&self) -> Option<u32> {
             None
         }
+        pub fn active_non_console_processes(&self) -> Option<u32> {
+            None
+        }
         pub fn usage(&self) -> Option<JobUsage> {
             None
         }
@@ -400,6 +500,50 @@ mod tests {
         }
         assert!(meter.end_and_confirm(std::time::Duration::from_secs(20)));
         child.wait().unwrap();
+    }
+
+    /// What is left when Windows does not let the whole program run at once.
+    #[test]
+    fn a_frozen_program_can_be_let_run_thread_by_thread() {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW and CREATE_SUSPENDED.
+        let mut child = std::process::Command::new("cmd.exe").args(["/C", "exit 7"]).creation_flags(0x0800_0000 | 0x4).spawn().unwrap();
+        let let_run = imp::let_threads_run(child.id());
+        if let_run.is_err() {
+            let _ = child.kill();
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(7), "{let_run:?}");
+    }
+
+    #[test]
+    fn the_console_behind_a_hidden_program_is_not_counted_as_one_of_its_programs() {
+        let meter = JobMeter::new().unwrap();
+        let mut cmd = std::process::Command::new("cmd.exe");
+        // Longer than the test waits; the job ends it.
+        cmd.args(["/C", "ping", "-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null());
+        let (mut child, inside) = meter.start(&mut cmd, true).unwrap();
+        assert!(inside);
+        let started = std::time::Instant::now();
+        while meter.active_processes() < Some(3) {
+            assert!(started.elapsed().as_secs() < 20, "cmd, ping and their console: {:?}", meter.active_processes());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(meter.active_non_console_processes(), Some(2), "cmd and ping");
+        assert!(meter.end_and_confirm(std::time::Duration::from_secs(20)));
+        assert_eq!(meter.active_non_console_processes(), Some(0));
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn only_windows_own_console_program_is_taken_for_one() {
+        let own = format!(r"{}\conhost.exe", imp::system_folder().unwrap());
+        for console in [own.clone(), own.to_uppercase(), own.to_lowercase(), format!(r"\\?\{own}")] {
+            assert!(imp::is_console_host(&console), "{console}");
+        }
+        let below = format!(r"{own}\serve.exe");
+        for other in [r"C:\tools\conhost.exe", r"C:\tools\myconhost.exe", below.as_str(), "conhost.exe", "conhost", ""] {
+            assert!(!imp::is_console_host(other), "{other}");
+        }
     }
 
     #[test]

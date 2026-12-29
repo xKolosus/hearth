@@ -55,8 +55,8 @@ struct AtWork {
     settings: Settings,
     /// The model by the id that agy lists it under.
     model: Option<String>,
-    /// The fewest processes it was seen with, from just before its first prompt on ([`live::lowered`]). `None`: it cannot be
-    /// told.
+    /// The fewest processes it was seen with, from just before its first prompt on ([`live::lowered`]). Consoles are left
+    /// out: one that is a moment late would look like something a turn left running. `None`: it cannot be told.
     processes: Option<u32>,
 }
 
@@ -96,7 +96,7 @@ pub(crate) fn turn(
 
     let mut turn = Turn::new(events, control, at.ask_first.is_some(), read_unasked(&req, cwd), state_dir);
     if is_new {
-        at.processes = control.active_processes();
+        at.processes = control.active_non_console_processes();
     }
     let ended = work(&mut at, &mut turn, &req, control);
     control.takes_no_more();

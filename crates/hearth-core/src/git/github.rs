@@ -1,10 +1,14 @@
 //! GitHub per session branch, the way Orca links a worktree to its pull request and checks: read through the
 //! user's own `gh` CLI (its login, no token kept by Hearth, no new crate). Read-only.
 
-use crate::model::hide_console_window;
+use crate::os::output_capped;
 use serde::Deserialize;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
+
+/// How long `gh` may take. It asks GitHub over the network.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 
 /// How a branch's pull request stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +66,12 @@ struct GhCheck {
 const FIELDS: &str = "number,title,url,state,isDraft,statusCheckRollup";
 
 /// The pull request of `branch` in `repo`, if it has one. `Err` only when `gh` itself cannot answer (not
-/// installed, not logged in, no network).
+/// installed, not logged in, no network, no answer in time).
 pub fn branch_pr(repo: &Path, branch: &str) -> Result<Option<BranchPr>, String> {
     let mut cmd = Command::new("gh");
     cmd.current_dir(repo).args(["pr", "view", branch, "--json", FIELDS]);
-    hide_console_window(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("run gh: {e}"))?;
+    let out = output_capped(&mut cmd, None, ANSWERS_WITHIN).map_err(|e| format!("run gh: {e}"))?;
+    let out = out.ok_or("gh pr view took longer than 30 seconds, so Hearth stopped it.")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         if err.contains("no pull requests found") {

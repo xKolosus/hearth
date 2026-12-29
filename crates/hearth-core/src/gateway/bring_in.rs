@@ -180,6 +180,11 @@ pub(super) fn plan(now: &Now, project: &str, branch: &str) -> DoneWith {
     }))
 }
 
+/// The merge began and could not be taken back. Without git's reason and without the folder, like every other answer here.
+fn halfway(into: &str) -> Refused {
+    (409, format!("The merge was stopped halfway. Look at {into} on the PC."))
+}
+
 /// Looks once more and brings it in. Whoever calls this lets no other one in meanwhile.
 pub(super) fn land(now: &Now, project: &str, wanted: &Landable) -> DoneWith {
     let l = look(now, project, &wanted.branch)?;
@@ -199,7 +204,11 @@ pub(super) fn land(now: &Now, project: &str, wanted: &Landable) -> DoneWith {
     }
     let title = title_for(&l, now);
     // It looks once more by itself, and takes these two commits or none.
-    let done = git::land_exactly(&l.copy, &l.store.0, &title, &wanted.head, &wanted.base_head).map_err(|_| {
+    let done = git::land_exactly(&l.copy, &l.store.0, &title, &wanted.head, &wanted.base_head).map_err(|why| {
+        // Before anything else: main's folder is half merged then, though both branches are where they were.
+        if git::is_halfway_merge_error(&why) {
+            return halfway(&into);
+        }
         if !heads(&l.copy, &l.plan.into).is_ok_and(|now| same(&now)) {
             return no(409, CHANGED);
         }

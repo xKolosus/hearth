@@ -8,11 +8,9 @@
 //! and [`Checkout::tampered`] is asked before git reads the files at all.
 
 use crate::git::{git, guard};
-use crate::model::hide_console_window;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Every diff Hearth saves or prints is a plain one: Git for Windows turns `.docx` and `.pdf` into text through a
@@ -68,10 +66,10 @@ impl Checkout {
 }
 
 /// git on `at`'s files with its recorded git folder, no hooks and no fsmonitor; `env` set, stdin fed from `input`. The
-/// raw stdout (a patch must keep its last newline), or git's own message.
+/// raw stdout (a patch must keep its last newline), or git's own message, or that it took too long and was stopped.
 fn git_raw(at: &Checkout, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
-    guard(&mut cmd, &["--git-dir".as_ref(), at.git_dir.as_os_str()], args)?;
+    let limit = guard(&mut cmd, &["--git-dir".as_ref(), at.git_dir.as_os_str()], args)?;
     cmd.current_dir(&at.dir).env_remove("GIT_INDEX_FILE");
     cmd.arg("--git-dir").arg(&at.git_dir).arg("--work-tree").arg(&at.dir);
     // A folder that does not exist, where the run could not have made one: no hook is found.
@@ -80,19 +78,7 @@ fn git_raw(at: &Checkout, args: &[&str], env: &[(&str, &Path)], input: Option<&[
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    hide_console_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("run git: {e}"))?;
-    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
-        let bytes = bytes.to_vec();
-        // Written on its own thread, so a large patch never blocks against git's own output.
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
-        });
-    }
-    let out = child.wait_with_output().map_err(|e| format!("run git: {e}"))?;
+    let out = limit.output(&mut cmd, input)?;
     if out.status.success() {
         Ok(out.stdout)
     } else {

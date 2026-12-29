@@ -2,7 +2,7 @@
 //! unpacked, a copy an agent wrote in. Hearth runs git there by itself (a turn's snapshot, the changes), so a program that
 //! only those settings name is not started. What the person set for all their repositories counts as always.
 
-use crate::model::hide_console_window;
+use super::run::{Fail, Limit};
 use std::ffi::OsStr;
 use std::process::Command;
 
@@ -16,21 +16,32 @@ const NO_FILES: [&str; 13] =
     ["rev-parse", "merge-base", "rev-list", "symbolic-ref", "config", "branch", "update-ref", "commit-tree", "ls-files", "log", "init", "check-ignore", "for-each-ref"];
 
 /// Makes `cmd`, a git command with `args` in the repository that `place` names (`-C <folder>` or `--git-dir <folder>`), run
-/// nothing that only the repository's settings ask for. An error when that cannot be done.
-pub(crate) fn guard(cmd: &mut Command, place: &[&OsStr], args: &[&str]) -> Result<(), String> {
+/// nothing that only the repository's settings ask for. Gives back what runs it, for no longer than it may take. An error
+/// when that cannot be done.
+pub(crate) fn guard(cmd: &mut Command, place: &[&OsStr], args: &[&str]) -> Result<Limit, Fail> {
     let what = args.first().copied().unwrap_or_default();
     let mut set: Vec<(String, String)> = [("core.fsmonitor", "false"), ("log.showSignature", "false"), ("diff.ignoreSubmodules", "dirty"), ("submodule.recurse", "false")]
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .to_vec();
     // A commit and a merge are what the person pressed a button for: their hooks may be the project's checks.
-    if !matches!(what, "commit" | "merge") {
+    if matches!(what, "commit" | "merge") {
+        // After these git may begin to tidy up the repository in the background, and what a command leaves running is ended
+        // with it, in the middle of writing. The person's own git tidies up.
+        set.push(("maintenance.auto".into(), "false".into()));
+    } else {
         set.push(("core.hooksPath".into(), NO_HOOKS.into()));
+    }
+    // It would write the index anew to keep what it learned, as `status` does (below), and here GIT_OPTIONAL_LOCKS does not
+    // stop it. The price: until somebody's git does write it, a file that was written again with the same text stands in the
+    // lists of names, and a binary one in the counts.
+    if what == "diff" {
+        set.push(("diff.autoRefreshIndex".into(), "false".into()));
     }
     if !NO_FILES.contains(&what) {
         for key in own_programs(place)? {
             if key.starts_with("merge.") {
                 if matches!(what, "merge" | "merge-tree") {
-                    return Err("This project merges some files with a program of its own, which Hearth does not run. Merge it in a terminal.".into());
+                    return Err(Fail::Said("This project merges some files with a program of its own, which Hearth does not run. Merge it in a terminal.".into()));
                 }
                 continue;
             }
@@ -51,7 +62,7 @@ pub(crate) fn guard(cmd: &mut Command, place: &[&OsStr], args: &[&str]) -> Resul
     if what != "check-ignore" {
         cmd.env("GIT_LITERAL_PATHSPECS", "1");
     }
-    Ok(())
+    Ok(Limit::of(args))
 }
 
 /// `args` with what keeps `diff` and `status` from starting a program: the repository's own way to show a file, and a
@@ -68,14 +79,13 @@ pub(super) fn shown_plainly<'a>(args: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The filters and merge programs that the repository's own settings name.
-fn own_programs(place: &[&OsStr]) -> Result<Vec<String>, String> {
+fn own_programs(place: &[&OsStr]) -> Result<Vec<String>, Fail> {
     let mut look = Command::new("git");
     look.args(place).args(["config", "--show-scope", "--includes", "-z", "--get-regexp", r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver)$"]);
-    hide_console_window(&mut look);
-    let out = look.output().map_err(|e| format!("run git: {e}"))?;
+    let out = Limit::of(&["config", "--get-regexp"]).output(&mut look, None)?;
     // 1: there are none.
     if !matches!(out.status.code(), Some(0 | 1)) {
-        return Err(format!("git config: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(Fail::Said(format!("git config: {}", String::from_utf8_lossy(&out.stderr).trim())));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parts = text.split('\0');
@@ -153,6 +163,24 @@ mod tests {
             }
         }
         assert!(ran.is_empty(), "{ran:#?}");
+    }
+
+    /// The Changes tab looks again and again, also in the moment in which an agent commits there.
+    #[test]
+    fn looking_at_the_changes_never_writes_the_index() {
+        let tmp = TempDir::new().unwrap();
+        let top = tmp.path().join("demo");
+        repo(&top);
+        let index = || std::fs::read(top.join(".git").join("index")).unwrap();
+        let was = index();
+        // Written again with the same text: git has to read it to know.
+        let file = std::fs::OpenOptions::new().write(true).open(top.join("lib.txt")).unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        drop(file);
+        let seen = session_changes(&top, "main").unwrap();
+        assert!(seen.files.is_empty(), "{:?}", seen.files);
+        assert_eq!(crate::git::session_patch(&top, "main", Some(Path::new("lib.txt"))).unwrap(), "");
+        assert!(index() == was, "the index was written");
     }
 
     #[test]

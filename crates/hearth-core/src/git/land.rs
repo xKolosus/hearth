@@ -4,7 +4,7 @@
 
 use super::base::default_branch;
 use super::diff::{changed_files, FileChange};
-use super::run::{git, git_output, git_with, Env};
+use super::run::{git, git_output, git_with, try_git, Env, Fail};
 use super::turn::{snapshot, store_env};
 use super::worktree::{is_own_branch, parse_porcelain, SessionWorktree};
 use std::path::{Path, PathBuf};
@@ -165,9 +165,19 @@ pub fn land(worktree: &Path, store: &Path, title: &str) -> Result<Landing, Strin
     can_go_in(&plan)?;
     if plan.uncommitted > 0 {
         git(worktree, &["add", "-A"])?;
-        if let Err(e) = git(worktree, &["commit", "-m", title]) {
-            let _ = git(worktree, &["reset", "-q"]);
-            return Err(format!("The work could not be committed, so nothing was brought in. {e}"));
+        match try_git(worktree, &["commit", "-m", title], &[], None) {
+            Ok(_) => {}
+            // It may be half done, or done: a reset on top of that would only hide where it stopped.
+            Err(Fail::TimedOut(e)) => {
+                return Err(format!(
+                    "{e} Nothing was brought in. Look at {} before you go on: the work there may be staged or committed already.",
+                    worktree.display()
+                ));
+            }
+            Err(Fail::Said(e)) => {
+                let _ = git(worktree, &["reset", "-q"]);
+                return Err(format!("The work could not be committed, so nothing was brought in. {e}"));
+            }
         }
     }
     let message = format!("Bring in: {title}");
@@ -211,13 +221,29 @@ fn place_of(plan: &Landing) -> String {
     format!("refs/heads/{}", plan.into)
 }
 
+/// In the error of a merge that was stopped and could not be taken back, and in no other.
+const HALFWAY: &str = "was stopped halfway and could not be taken back.";
+
+/// Whether [`land`] or [`land_exactly`] failed with the main branch's folder half merged: it is not as it was then. For who
+/// may not pass the error itself on, as it names that folder.
+pub fn is_halfway_merge_error(err: &str) -> bool {
+    err.contains(HALFWAY)
+}
+
 /// Merges `what`, a branch or a commit, in the main branch's folder.
 fn merge(folder: &Path, plan: &Landing, what: &str, message: &str) -> Result<(), String> {
-    git(folder, &["merge", "--no-edit", "-m", message, what]).map(drop).map_err(|e| {
-        // Only a merge that began has something to take back.
-        let _ = git(folder, &["merge", "--abort"]);
-        format!("{} stays as it was. {e}", plan.into)
-    })
+    let Err(failed) = try_git(folder, &["merge", "--no-edit", "-m", message, what], &[], None) else { return Ok(()) };
+    // Only a merge that began has something to take back.
+    let back = git(folder, &["merge", "--abort"]);
+    match (failed, back) {
+        // git cannot take every half of a merge back, and a lock it left is not removed here: another git may hold it.
+        (Fail::TimedOut(e), Err(why)) => Err(format!(
+            "{e} The merge into {} {HALFWAY} Look at {} before you go on: some of its files may be merged already. {why}",
+            plan.into,
+            folder.components().collect::<PathBuf>().display()
+        )),
+        (Fail::TimedOut(e) | Fail::Said(e), _) => Err(format!("{} stays as it was. {e}", plan.into)),
+    }
 }
 
 /// The same when no folder has the main branch open: git merges without one. `was`: the commit it is at.
@@ -235,7 +261,9 @@ fn move_branch(worktree: &Path, plan: &Landing, head: &str, was: &str, message: 
 
 #[cfg(test)]
 mod tests {
+    use super::super::run::tests::with_cap;
     use super::*;
+    use std::time::Duration;
 
     struct Two {
         tmp: tempfile::TempDir,
@@ -324,6 +352,50 @@ mod tests {
         git(&t.main, &["add", "b.txt"]).unwrap();
         assert!(plan_landing(&t.work, &t.store).unwrap().blocked.unwrap().contains("staged"));
         assert!(plan_landing(&t.main, &t.store).unwrap_err().contains("not on a branch of its own"));
+    }
+
+    /// A hook of the project that never ends, in the two places where git can and cannot take the merge back.
+    #[test]
+    fn a_merge_that_was_stopped_is_taken_back_or_named_with_its_folder() {
+        for (hook, comes_back) in [("commit-msg", true), ("pre-merge-commit", false)] {
+            let t = two();
+            std::fs::write(t.work.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+            commit(&t.work, "one");
+            std::fs::write(t.main.join("c.txt"), "c\n").unwrap();
+            commit(&t.main, "meanwhile");
+            let was = git(&t.main, &["rev-parse", "HEAD"]).unwrap();
+            let (hooks, began) = (t.main.join(".git").join("hooks"), t.tmp.path().join("began"));
+            std::fs::create_dir_all(&hooks).unwrap();
+            let script = format!("#!/bin/sh\necho x > '{}'\nsleep 60\n", began.to_string_lossy().replace('\\', "/"));
+            std::fs::write(hooks.join(hook), script).unwrap();
+
+            let why = with_cap("merge", Duration::from_secs(2), || land(&t.work, &t.store, "Fix the tide")).unwrap_err();
+            assert!(began.exists() && why.contains("git merge took longer than"), "{hook}: {why}");
+            assert_eq!(git(&t.main, &["rev-parse", "HEAD"]).unwrap(), was, "{hook}");
+            if comes_back {
+                assert!(why.starts_with("main stays as it was.") && !is_halfway_merge_error(&why), "{why}");
+                assert_eq!((read(&t.main, "a.txt").as_str(), git(&t.main, &["status", "--porcelain"]).unwrap().as_str()), ("one\ntwo\nthree\n", ""));
+            } else {
+                assert!(is_halfway_merge_error(&why) && why.contains("stopped halfway") && why.contains(&t.main.display().to_string()), "{why}");
+                assert!(!why.contains("stays as it was"), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_commit_that_was_stopped_is_left_as_it_is_and_named_with_its_folder() {
+        let t = two();
+        std::fs::write(t.work.join("a.txt"), "ONE\ntwo\nthree\n").unwrap();
+        let was = git(&t.main, &["rev-parse", "HEAD"]).unwrap();
+        let hooks = t.main.join(".git").join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nsleep 60\n").unwrap();
+
+        let why = with_cap("commit", Duration::from_secs(1), || land(&t.work, &t.store, "Fix the tide")).unwrap_err();
+        assert!(why.contains("git commit took longer than") && why.contains(&t.work.display().to_string()), "{why}");
+        assert!(!is_halfway_merge_error(&why), "main was not touched: {why}");
+        assert_eq!(git(&t.work, &["status", "--porcelain"]).unwrap(), "M  a.txt", "what was staged is still staged");
+        assert_eq!((git(&t.main, &["rev-parse", "HEAD"]).unwrap(), read(&t.main, "a.txt").as_str()), (was, "one\ntwo\nthree\n"));
     }
 
     #[test]
