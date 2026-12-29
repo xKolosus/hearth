@@ -95,9 +95,10 @@ impl LearnedWeight {
         }
     }
 
-    /// Whether the key names only a program that runs any file, as in `hearth:bash`.
+    /// Whether the key names only a program that runs anything, as in `hearth:bash` or `hearth:bash -c`.
     fn is_of_many_jobs(&self) -> bool {
-        self.cmd_key.rsplit_once(':').is_some_and(|(_, program)| RUNNERS.contains(&program))
+        let mut words = self.cmd_key.split_once(':').map_or("", |(_, command)| command).split(' ');
+        words.next().is_some_and(|program| RUNNERS.contains(&program)) && words.next().is_none_or(|w| w.starts_with('-'))
     }
 
     pub fn expected_secs(&self) -> u32 {
@@ -106,12 +107,17 @@ impl LearnedWeight {
 }
 
 /// The key a command's measurements are kept under: the repo, the program's name and its first words, without
-/// paths or `key=value` settings, so `cargo test -p hp-3d` in one checkout matches the next run.
+/// paths or `key=value` settings, so `cargo test -p hp-3d` in one checkout matches the next run. A program that runs a
+/// file (`bash check.sh`) has that file's name in its key: each script is a job of its own.
 pub fn cmd_key(repo: &str, command: &str) -> String {
-    let mut tokens = command.split_whitespace();
-    let program = tokens.next().map(program_name).unwrap_or_default();
-    let rest: Vec<&str> = tokens
+    let (program, rest) = split_program(command);
+    let program = program_name(program);
+    let script = RUNNERS.contains(&program.as_str()).then(|| rest.split_whitespace().find(|t| is_script(t))).flatten();
+    let program = script.map_or(program.clone(), |s| format!("{program} {}", program_name(s)));
+    let rest: Vec<&str> = rest
+        .split_whitespace()
         .take_while(|t| *t != "--")
+        .filter(|t| Some(*t) != script)
         .filter(|t| !t.contains(['/', '\\', '=']))
         .take(KEY_TOKENS - 1)
         .collect();
@@ -123,7 +129,28 @@ pub fn cmd_key(repo: &str, command: &str) -> String {
     key
 }
 
+/// The program and what follows it. Its path may hold spaces (`C:/Program Files/Git/bin/bash.exe a.sh`): then it ends
+/// with its `.exe`.
+fn split_program(command: &str) -> (&str, &str) {
+    let command = command.trim_start();
+    let first = command.find(char::is_whitespace).unwrap_or(command.len());
+    let is_exe = |s: &str| s.trim_end_matches('"').to_ascii_lowercase().ends_with(".exe");
+    let end = if command[..first].contains(['/', '\\', ':']) && !is_exe(&command[..first]) {
+        let ends = command.char_indices().filter(|(_, c)| c.is_whitespace()).map(|(i, _)| i).chain([command.len()]);
+        ends.into_iter().find(|&i| is_exe(&command[..i])).unwrap_or(first)
+    } else {
+        first
+    };
+    (&command[..end], &command[end..])
+}
+
+fn is_script(token: &str) -> bool {
+    let token = token.trim_matches('"').to_ascii_lowercase();
+    [".sh", ".ps1", ".py", ".js", ".mjs", ".cmd", ".bat"].iter().any(|end| token.ends_with(end))
+}
+
 fn program_name(token: &str) -> String {
+    let token = token.trim_matches('"');
     let base = token.rsplit(['/', '\\']).next().unwrap_or(token).to_ascii_lowercase();
     base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
 }
@@ -167,6 +194,19 @@ mod tests {
     }
 
     #[test]
+    fn each_script_is_a_job_of_its_own_also_when_its_runner_lies_under_program_files() {
+        let bash = "C:/Program Files/Git/bin/bash.exe";
+        assert_eq!(cmd_key("p", &format!("{bash} D:/x/check.sh -l fast")), "p:bash check.sh -l fast");
+        assert_ne!(cmd_key("p", &format!("{bash} D:/x/a.sh")), cmd_key("p", &format!("{bash} D:/x/b.sh")));
+        assert_eq!(cmd_key("p", "\"C:\\Program Files\\Git\\bin\\bash.exe\" x\\a.sh"), "p:bash a.sh");
+        assert_eq!(cmd_key("p", "python tools/run.py 3"), "p:python run.py 3");
+        assert_eq!(cmd_key("p", "bash a.sh 5"), "p:bash a.sh 5");
+        // With no script to tell them apart it stays a key of many jobs, which trims nothing.
+        assert_eq!(cmd_key("p", &format!("{bash} -c")), "p:bash -c");
+        assert_eq!(cmd_key("p", "D:/my tools/go fast"), "p:my fast");
+    }
+
+    #[test]
     fn the_average_moves_a_third_of_the_way_toward_each_new_run() {
         let mut l = LearnedWeight::first("k", usage(2.0, 1000.0, 100.0, 60.0), t());
         l.observe(usage(4.0, 2000.0, 1100.0, 160.0), t());
@@ -197,7 +237,8 @@ mod tests {
         assert_eq!(of(Weight::exclusive(), &measured("p:cargo test", 9)), Weight::exclusive());
         // `bash a.sh` and `bash b.sh` share a key, so its figures say nothing of this job.
         assert_eq!(of(asked, &measured("p:bash", 9)), asked);
-        assert_eq!(of(asked, &measured("p:bash 30 all.sh", 3)).cores, 2);
+        assert_eq!(of(asked, &measured("p:bash all.sh 30", 3)).cores, 2);
+        assert_eq!(of(asked, &measured("p:bash -c", 9)), asked);
     }
 
     #[test]
