@@ -171,7 +171,7 @@ pub fn pick_folder(owner: isize) -> Option<PathBuf> {
 /// types Hearth can draw (`project_icons::can_show`). `None` when they cancel.
 #[cfg(windows)]
 pub fn pick_image(owner: isize) -> Option<PathBuf> {
-    open_dialog(owner, "Choose a picture for the project", Some(("Pictures (*.png;*.jpg;*.jpeg;*.ico)", "*.png;*.jpg;*.jpeg;*.ico")))
+    open_dialog(owner, "Choose a picture for the project", Some(("Pictures (*.png;*.jpg;*.jpeg;*.ico;*.svg)", "*.png;*.jpg;*.jpeg;*.ico;*.svg")))
 }
 
 /// One file of the kind `files` names (what the list of kinds says, and its patterns); without it, one folder.

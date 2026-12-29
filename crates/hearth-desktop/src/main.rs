@@ -42,6 +42,7 @@ mod serve_follow;
 mod setup_page;
 mod stop_key;
 mod stopped;
+mod svg_icon;
 mod syntax;
 mod theme;
 mod turn_log;

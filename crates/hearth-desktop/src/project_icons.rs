@@ -197,6 +197,12 @@ fn places_to_look(name: &str) -> Vec<String> {
     all.extend(fixed(&["assets/icon-32.png", "assets/icon.png", "assets/logo.png"]));
     all.extend([format!("assets/{name}-icon.png"), format!("assets/{name}.png")]);
     all.extend(fixed(&["public/favicon.png", "app/icon.png", "icon.png", "logo.png", "docs/icon.png"]));
+    all.push(format!("assets/{name}.svg"));
+    all.extend(fixed(&["assets/icon.svg", "assets/logo.svg", "public/favicon.svg", "app/icon.svg"]));
+    all.extend(fixed(&["icon.svg", "logo.svg", "favicon.svg"]));
+    all.push(format!("docs/brand/{name}-night.svg"));
+    all.push(format!("docs/brand/{name}.svg"));
+    all.push("docs/icon.svg".into());
     all.extend(fixed(&["public/favicon.ico", "app/favicon.ico", "favicon.ico", "assets/icon.ico"]));
     all.push(format!("assets/{name}.ico"));
     all
@@ -225,8 +231,11 @@ fn read_up_to(path: &Path, most: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// PNG, JPEG, or an ICO that holds PNGs, told by how the file begins and not by its name.
+/// PNG, JPEG, SVG, or an ICO that holds PNGs, told by how the file begins and not by its name.
 fn decode(bytes: &[u8], max_pixels: u64) -> Option<Pixels> {
+    if is_markup(bytes) {
+        return crate::svg_icon::raster_svg(bytes, SIDE);
+    }
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return decode_jpeg(bytes, max_pixels);
     }
@@ -237,6 +246,13 @@ fn decode(bytes: &[u8], max_pixels: u64) -> Option<Pixels> {
     }
     let image = hyperpane::image::decode_png(png).ok()?;
     Some((image.width, image.height, image.rgba))
+}
+
+/// Whether it begins as an SVG does: with a tag, a comment or a declaration. No other kind of picture does, and
+/// `raster_svg` refuses markup that is no SVG.
+fn is_markup(bytes: &[u8]) -> bool {
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    text.iter().take(256).find(|b| !b.is_ascii_whitespace()) == Some(&b'<')
 }
 
 fn decode_jpeg(bytes: &[u8], max_pixels: u64) -> Option<Pixels> {
@@ -466,6 +482,37 @@ mod tests {
         }
         ico[18..22].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(decode(&ico, FOUND_PIXELS).is_some(), "a place outside the file is passed over");
+    }
+
+    /// A drawing filled with one colour, `w` by `h`.
+    fn drawing(dir: &Folder, at: &str, (w, h): (u32, u32), ink: &str) -> PathBuf {
+        let path = dir.0.join(at);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // As some editors write it: a mark for the encoding, a declaration and a comment before the drawing.
+        let begin = "\u{FEFF}\r\n<?xml version=\"1.0\"?>\n<!-- made by hand -->\n";
+        std::fs::write(&path, format!(r#"{begin}<svg viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="{ink}"/></svg>"#)).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_svg_is_found_after_the_pngs_and_a_chosen_one_wins() {
+        let dir = Folder::new("svg");
+        // A wordmark and a page that is no drawing are passed over.
+        drawing(&dir, "assets/logo.svg", (120, 20), "#c80000");
+        std::fs::write(dir.0.join("assets/icon.svg"), "<html><body>404</body></html>").unwrap();
+        assert!(find(&dir.0).is_none());
+        drawing(&dir, "public/favicon.svg", (24, 24), "#0000c8");
+        let (w, h, rgba) = find(&dir.0).unwrap();
+        assert_eq!((w, h, rgba.len()), (SIDE, SIDE, (SIDE * SIDE * 4) as usize));
+        assert!(rgba.chunks_exact(4).all(|p| p == BLUE));
+        let mine = drawing(&dir, "mine/red.svg", (24, 24), "#c80000");
+        assert!(can_show(&mine) && !can_show(&dir.0.join("assets/icon.svg")));
+        assert_eq!(colour(load(&Source { folder: Some(dir.0.clone()), chosen: Some(mine) })), Some(RED));
+        // A drawing comes before an old .ico, and after any PNG.
+        std::fs::write(dir.0.join("public/favicon.ico"), b"\0\0\x01\0").unwrap();
+        assert_eq!(colour(find(&dir.0)), Some(BLUE));
+        dir.paint("docs/icon.png", 32, RED);
+        assert_eq!(colour(find(&dir.0)), Some(RED));
     }
 
     #[test]

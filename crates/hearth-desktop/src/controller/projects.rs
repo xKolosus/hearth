@@ -144,7 +144,7 @@ impl HearthApp {
         match chosen {
             Some((true, path)) => self.save_project_icon(ui, &repo, Some(&path)),
             Some((false, _)) => {
-                self.state.toast = Some("Hearth cannot show that picture. Choose a PNG, JPEG or ICO file on this PC.".into());
+                self.state.toast = Some("Hearth cannot show that picture. Choose a PNG, JPEG, ICO or simple SVG file on this PC.".into());
                 self.state.refresh_banner(ui, &self.ids);
             }
             None => {}
