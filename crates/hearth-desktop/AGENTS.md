@@ -14,7 +14,7 @@ is seen. Hyperpane draws. Look and sizes: `docs/design-system.md`; tokens in `th
 | Phones, other PCs | `controller/phone.rs`, `controller/other_pcs.rs`; `ui/phone_card.rs`, `ui/other_pc_card.rs`, `ui/other_pcs.rs` |
 | The Phone tab | `ui/phone_tab.rs`, `phone_view.rs`, `phone_screen.rs`, `emulator_link.rs` |
 | Agents' pages and websites | `web_preview.rs` (no network at all), `site_view.rs` (internet, never this PC or the home network) |
-| Builds, agent chat, changed files | `ui/builds.rs`, `ui/anvil_page.rs` and `ui/anvil_timeline.rs`; `ui/chat.rs`; `ui/turn_card.rs` and `controller/turns.rs` |
+| Builds, agent chat, changed files, project files | `ui/builds.rs`, `ui/anvil_page.rs` and `ui/anvil_timeline.rs`; `ui/chat.rs`; `ui/turn_card.rs`, `diff_panel.rs`, `files_tab.rs`, `worktrees_panel.rs` |
 | Closing with an answer running | `close_guard.rs` |
 
 ## Must never break

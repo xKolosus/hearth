@@ -9,6 +9,8 @@ use hearth_core::git::{Commit, FileChange, SessionChanges};
 use std::path::{Path, PathBuf};
 
 const ALL_LABEL: &str = "All changes";
+/// What stands in place of a patch that is not shown.
+pub const HIDDEN: &str = "Hidden because this file may hold secrets.";
 /// Enough of a sha to tell commits apart, for a commit with no subject.
 const SHORT_SHA: usize = 7;
 
@@ -97,6 +99,8 @@ pub enum Patch {
     Failed(String),
     /// The file the panel was opened for, by name, has no changes.
     Unchanged(String),
+    /// The file may hold secrets.
+    Hidden,
 }
 
 pub struct DiffView {
@@ -321,7 +325,16 @@ impl DiffView {
                 self.patch = Patch::Failed(e);
                 None
             }
+            Answer::Hidden => {
+                self.patch = Patch::Hidden;
+                None
+            }
         }
+    }
+
+    /// What the panel was opened on.
+    pub fn target(&self) -> Option<&DiffTarget> {
+        self.target.as_ref()
     }
 
     /// The session whose changes are shown.
@@ -379,6 +392,7 @@ impl DiffView {
             Patch::Loading => Some("Reading the patch\u{2026}".into()),
             Patch::Unchanged(name) => Some(format!("{name} has no changes. The files listed here do.")),
             Patch::Failed(e) => Some(format!("git could not read the patch: {e}")),
+            Patch::Hidden => Some(HIDDEN.into()),
             Patch::Ready(view) if view.is_empty() => Some("git shows no changed lines in this file.".into()),
             Patch::Ready(view) if view.is_binary() => {
                 Some("This file changed, but it has no lines of text to show (a picture, for example).".into())
@@ -445,7 +459,7 @@ impl DiffView {
             .and_then(|path| files.iter().position(|f| f.path == path))
             .or((!files.is_empty()).then_some(0));
         let path = chosen.map(|i| files[i].path.clone());
-        let same = self.again && path.is_some() && path == self.chosen_path() && matches!(self.patch, Patch::Ready(_));
+        let same = self.again && path.is_some() && path == self.chosen_path() && matches!(self.patch, Patch::Ready(_) | Patch::Hidden);
         self.files = Files::Ready(files);
         self.file = chosen;
         match path {

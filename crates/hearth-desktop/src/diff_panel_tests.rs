@@ -164,6 +164,91 @@ fn it_stands_in_the_tab_goes_large_and_comes_back_without_reading_again() {
     assert!(!panel.is_open() && panel.files.borrow().is_empty());
 }
 
+/// Answers after the moment in which a person changes the view.
+fn slow_git(job: Job) -> Answer {
+    std::thread::sleep(Duration::from_millis(60));
+    fake_git(job)
+}
+
+#[test]
+fn all_files_is_asked_of_the_window_and_no_git_runs_while_they_are_shown() {
+    let mut ui = Ui::new(theme_for(&DARK));
+    let mut panel = DiffPanel::with_runner(DARK, slow_git);
+    let root = ui.root;
+    let slot = ui.column(root, Style::new().size(360.0, 560.0));
+    panel.open_beside(&mut ui, target("D:/code/demo"), slot);
+    settle(&mut ui, &mut panel);
+    let all_files = panel.all_files().unwrap();
+    assert!(ui.nodes[all_files].visible && ui.name(all_files).is_some());
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(all_files)));
+    assert_eq!(panel.take_action(), Some(DiffAction::ShowFiles));
+
+    // Files come in its place in the middle of a reading: what would follow from the answer is not asked.
+    panel.read_again(&mut ui);
+    assert!(panel.is_waiting());
+    panel.rest();
+    assert!(!panel.is_waiting());
+    panel.run_ended(&mut ui, Some("s-1"));
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(!panel.poll(&mut ui) && !panel.is_waiting(), "no git behind the files");
+    assert_eq!((panel.beside_session(), panel.files.borrow().len()), (Some("s-1"), 2), "what it showed is kept");
+
+    panel.wake();
+    assert!(panel.may_read_again(&ui), "and it is read at once when it is seen again");
+    panel.read_again(&mut ui);
+    settle(&mut ui, &mut panel);
+    assert_eq!((panel.files.borrow().len(), panel.lines.borrow().len()), (2, 4));
+}
+
+#[test]
+fn the_header_fits_in_the_narrowest_tab_with_both_buttons() {
+    let (mut ui, mut panel) = panel();
+    ui.size = (1020.0, 640.0);
+    let root = ui.root;
+    let slot = ui.column(root, Style::new().size(360.0, 560.0));
+    panel.open_beside(&mut ui, target("D:/code/demo"), slot);
+    settle(&mut ui, &mut panel);
+    ui.layout();
+    let (outer, w) = (ui.nodes[slot].rect, widgets(&panel));
+    for id in [w.subtitle, w.all_files, w.large] {
+        let r = ui.nodes[id].rect;
+        assert!(r.w > 30.0 && r.x >= outer.x && r.right() <= outer.right(), "{:?}: {r:?} in {outer:?}", ui.nodes[id].text());
+    }
+    // At 1020 wide with the sidebar open the changes are large, and lead to all files as well.
+    panel.open(&mut ui, target("D:/code/demo"));
+    ui.layout();
+    assert!(panel.is_large() && ui.nodes[widgets(&panel).all_files].rect.right() <= 1020.0);
+}
+
+/// The changes showed keys and passwords that Files and the phone hide.
+#[test]
+fn the_changes_of_a_file_that_may_hold_secrets_are_not_shown() {
+    let top = std::env::temp_dir().join(format!("hearth-diff-hidden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let g = |args: &[&str]| hearth_core::git::git(&top, args).unwrap();
+    g(&["init", "-q", "-b", "main"]);
+    std::fs::write(top.join(".env"), "TOKEN=made-up-one\n").unwrap();
+    g(&["add", "."]);
+    g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+    std::fs::write(top.join(".env"), "TOKEN=made-up-two\n").unwrap();
+
+    let mut ui = Ui::new(theme_for(&DARK));
+    let mut panel = DiffPanel::with_runner(DARK, run);
+    panel.open(&mut ui, DiffTarget { session_id: "s".into(), checkout: top.clone(), begun: None });
+    settle(&mut ui, &mut panel);
+    let _ = std::fs::remove_dir_all(&top);
+    assert_eq!(panel.files.borrow().len(), 1, "it is named, with its counts");
+    let w = widgets(&panel);
+    assert!(panel.lines.borrow().is_empty());
+    assert!(ui.nodes[w.patch_notice].visible);
+    assert_eq!(ui.nodes[w.patch_notice].text(), "Hidden because this file may hold secrets.");
+    let send = w.send_review;
+    assert!(panel.handle(&mut ui, UiEvent::Clicked(send)));
+    let Some(DiffAction::SendReview { prompt }) = panel.take_action() else { panic!("a comment is sent") };
+    assert!(!prompt.contains("made-up"), "{prompt}");
+}
+
 #[test]
 fn a_folder_outside_git_is_said_plainly() {
     let (mut ui, mut panel) = panel();

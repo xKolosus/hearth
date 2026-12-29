@@ -41,8 +41,8 @@ const LEFT_PANE_W: f32 = 280.0;
 const LEFT_PANE_MIN: f32 = 200.0;
 const LEFT_PANE_MAX: f32 = 540.0;
 const RIGHT_PANE_MIN: f32 = 320.0;
-const FILE_ROW_H: f32 = 26.0;
-const LINE_ROW_H: f32 = 18.0;
+pub(crate) const FILE_ROW_H: f32 = 26.0;
+pub(crate) const LINE_ROW_H: f32 = 18.0;
 const CODE_SIZE: f32 = TEXT_SECONDARY;
 const TAB_SPACES: &str = "    ";
 /// Maximum lines rendered in the read-only file preview (covers all normal files inside 512 KB).
@@ -678,6 +678,51 @@ impl WorktreesView {
         self.request(WorktreeJob::List { repo_root, tracked })
     }
 
+    /// Opens the sheet on the files of `browse`, a checkout of the project, with `file` chosen. What there is to read:
+    /// the worktrees, the files and that file.
+    pub fn open_files(
+        &mut self,
+        repo_name: String,
+        repo_root: PathBuf,
+        tracked: Vec<TrackedWorktree>,
+        sessions: Vec<SessionRef>,
+        browse: BrowseCheckout,
+        file: Option<String>,
+    ) -> Vec<WorktreeRequest> {
+        let mut requests = vec![self.open(repo_name, repo_root, tracked, sessions)];
+        self.browse = Some(browse);
+        self.tab = ProjectTab::Files;
+        // Without git, opening it asked for the files already.
+        if !self.not_git {
+            requests.extend(self.request_files());
+        }
+        if let Some(rel) = file {
+            self.expand_to(&rel);
+            requests.extend(self.select_file_by_path(rel));
+        }
+        requests
+    }
+
+    /// Opens on the files of `checkout` and nothing else: the Inspector's tab has no worktrees to list.
+    pub fn open_checkout(&mut self, checkout: PathBuf) -> WorktreeRequest {
+        self.close();
+        self.not_git = checkout.is_dir() && !is_in_repo(&checkout);
+        self.repo_root = Some(checkout.clone());
+        self.tab = ProjectTab::Files;
+        self.browse = Some(BrowseCheckout::main(checkout.clone()));
+        self.files_loading = true;
+        self.request_files_job(WorktreeJob::ListFiles { checkout })
+    }
+
+    /// Opens every folder above `rel` in the tree.
+    fn expand_to(&mut self, rel: &str) {
+        let mut cur = rel;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            self.expanded_dirs.insert(parent.to_string());
+            cur = parent;
+        }
+    }
+
     fn show_listed(&mut self, data: &ProjectWorktrees) {
         self.default_branch.clone_from(&data.default_branch);
         self.main_dirty = data.main_dirty;
@@ -875,11 +920,7 @@ impl WorktreesView {
     pub fn open_selected_change_in_files(&mut self) -> (Option<WorktreeRequest>, Option<WorktreeRequest>) {
         let Some(path) = self.selected_change_path() else { return (None, None) };
         let rel = path.to_string_lossy().replace('\\', "/");
-        let mut cur = rel.as_str();
-        while let Some((parent, _)) = cur.rsplit_once('/') {
-            self.expanded_dirs.insert(parent.to_string());
-            cur = parent;
-        }
+        self.expand_to(&rel);
         self.file_filter.clear();
         self.tab = ProjectTab::Files;
         self.tree_rows = build_file_tree_rows(&self.file_entries, &self.expanded_dirs, &self.file_filter);
@@ -1360,12 +1401,12 @@ enum RowClick {
 }
 
 /// Shared backing store for pooled syntax-colored monospace code preview rows.
-struct CodeLineData {
+pub(crate) struct CodeLineData {
     num: Option<TextRun>,
     spans: Vec<(TextRun, Color)>,
     gutter_w: f32,
 }
-type CodeRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<CodeLineData>>>>>;
+pub(crate) type CodeRowStore = Rc<RefCell<HashMap<Id, Rc<RefCell<CodeLineData>>>>>;
 
 /// Shared backing store for pooled syntax-colored unified diff rows.
 struct DiffLineData {
@@ -1615,6 +1656,42 @@ impl WorktreesPanel {
         if let Some(w) = &self.widgets {
             ui.focus(Some(w.close), false);
         }
+    }
+
+    /// Opens the sheet on the files of `browse`, with `file` chosen: what the Inspector's tab showed, large.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_files(
+        &mut self,
+        ui: &mut Ui,
+        repo_name: String,
+        repo_root: PathBuf,
+        tracked: Vec<TrackedWorktree>,
+        sessions: Vec<SessionRef>,
+        browse: BrowseCheckout,
+        file: Option<String>,
+    ) {
+        let root = self.ensure_widgets(ui);
+        let _ = size_to_window(ui, root);
+        self.set_left_width(ui, self.left_w);
+        self.cancel_browse_workers();
+        for request in self.view.open_files(repo_name, repo_root, tracked, sessions, browse, file) {
+            self.start_browse_req(Some(request));
+        }
+        if let Some(w) = &self.widgets {
+            ui.set_field_text(w.files_filter, "");
+        }
+        self.render(ui);
+        ui.open(root);
+        if let Some(w) = &self.widgets {
+            ui.focus(Some(w.files_filter), false);
+        }
+    }
+
+    /// The checkout whose files are shown, and the one chosen.
+    #[cfg(test)]
+    pub fn files_shown(&self) -> Option<(BrowseCheckout, Option<String>)> {
+        let on_files = self.view.tab == ProjectTab::Files;
+        self.view.browse.clone().filter(|_| on_files).map(|b| (b, self.view.selected_file.clone()))
     }
 
     /// Refreshes the open sheet off the UI thread (worktrees, plus files/changes if active or loaded).
@@ -2820,7 +2897,7 @@ fn render_land_card(ui: &mut Ui, parent: Id, card: &LandCard, clicks: &mut Vec<(
     }
 }
 
-fn set_notice_slot(ui: &mut Ui, slot: Id, text: Option<&str>, size: f32, color: Color) {
+pub(crate) fn set_notice_slot(ui: &mut Ui, slot: Id, text: Option<&str>, size: f32, color: Color) {
     ui.clear(slot);
     ui.set_visible(slot, text.is_some());
     if let Some(msg) = text {
@@ -2870,7 +2947,7 @@ fn mono_font() -> Font {
     })
 }
 
-fn make_tree_row(p: Palette) -> RowMake {
+pub(crate) fn make_tree_row(p: Palette) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
         let f = fonts();
         let inner = ui.row(
@@ -2893,7 +2970,7 @@ fn make_tree_row(p: Palette) -> RowMake {
     })
 }
 
-fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) -> RowBind {
+pub(crate) fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) -> RowBind {
     Rc::new(move |ui: &mut Ui, row: Id, index: usize| {
         let rows = entries.borrow();
         let Some(entry) = rows.get(index) else { return };
@@ -2929,7 +3006,7 @@ fn bind_tree_row(entries: Rc<RefCell<Vec<FileTreeRow>>>, p: Palette) -> RowBind 
     })
 }
 
-fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
+pub(crate) fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
     Rc::new(move |ui: &mut Ui, row: Id| {
         let data = Rc::new(RefCell::new(CodeLineData { num: None, spans: Vec::new(), gutter_w: 44.0 }));
         store.borrow_mut().insert(row, data.clone());
@@ -2953,7 +3030,7 @@ fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
     })
 }
 
-fn bind_code_row(
+pub(crate) fn bind_code_row(
     lines: Rc<RefCell<Vec<String>>>,
     active_lang: Rc<RefCell<Option<SyntaxLang>>>,
     store: CodeRowStore,
@@ -3667,6 +3744,29 @@ mod tests {
             assert!(!ui.nodes[panel.widgets.as_ref().unwrap().main_bar].visible);
         }
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn opened_on_a_worktrees_file_it_keeps_both_while_the_worktrees_are_listed() {
+        let mut view = WorktreesView::default();
+        let root = PathBuf::from("D:/code/no-such-demo");
+        let browse = BrowseCheckout {
+            path: PathBuf::from("D:/wt/feat"),
+            worktree_slug: Some("feat".into()),
+            branch: Some("hearth/feat".into()),
+            session_id: Some("s1".into()),
+            started_at: None,
+        };
+        let asked = view.open_files("demo".into(), root.clone(), Vec::new(), Vec::new(), browse.clone(), Some("src/ui/main.rs".into()));
+        let [list, files, file] = asked.as_slice() else { panic!("three things to read: {asked:?}") };
+        assert!(matches!(&list.job, WorktreeJob::List { repo_root, .. } if *repo_root == root));
+        assert!(matches!(&files.job, WorktreeJob::ListFiles { checkout } if *checkout == browse.path));
+        assert!(matches!(&file.job, WorktreeJob::ReadFile { checkout, rel } if *checkout == browse.path && rel == "src/ui/main.rs"));
+        let worktrees = ProjectWorktrees { default_branch: Some("main".into()), main_dirty: Some(0), worktrees: vec![wt("feat", true, Some(0), Some(0), Some(0), false)] };
+        view.take(list.seq, WorktreeAnswer::Listed(Ok(worktrees)));
+        view.take(files.seq, WorktreeAnswer::FilesListed { checkout: browse.path.clone(), result: listed(vec![entry("src/ui/main.rs", None, false)]) });
+        assert_eq!((view.tab, view.browse.as_ref()), (ProjectTab::Files, Some(&browse)));
+        assert_eq!(view.selected_tree_row_index(), Some(2), "its folders are open: {:?}", view.tree_rows);
     }
 
     fn entry(path: &str, status: Option<FileStatus>, sensitive: bool) -> RepoEntry {

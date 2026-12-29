@@ -18,6 +18,7 @@ mod workspace_ops;
 use crate::model_lists::ModelLists;
 use crate::command_dispatch::TypedKeys;
 use crate::diff_panel::DiffPanel;
+use crate::files_tab::FilesTab;
 use crate::worktrees_panel::WorktreesPanel;
 use crate::palette::CommandPalette;
 use crate::project_picker::ProjectPicker;
@@ -150,6 +151,10 @@ pub(crate) struct HearthApp {
     pub(crate) diff_panel: DiffPanel,
     /// The last activity of the session whose changes the tab has read; `None` once it is out of sight.
     pub(crate) changes_read: Option<Option<chrono::DateTime<chrono::Utc>>>,
+    /// All files of the selected session's folder, in the Changes tab in place of its changes.
+    pub(crate) files_tab: FilesTab,
+    /// The session for which the tab last looked whether its folder has git; `None` once it is out of sight.
+    pub(crate) changes_of: Option<String>,
     /// Per-project worktrees sheet, over the window while open.
     pub(crate) worktrees_panel: WorktreesPanel,
     /// Background cleanup for the active session's worktree (`handle_clean_worktree`).
@@ -251,6 +256,7 @@ impl HearthApp {
         let fallback_poll_ticks = config.poll_interval_secs.clamp(5, 60) as u32;
         let run_picker = RunPicker::new(ids.run_picker_slot, state.palette);
         let diff_panel = DiffPanel::new(state.palette, config.ui_diff_files_w);
+        let files_tab = FilesTab::new(state.palette);
         let worktrees_panel = WorktreesPanel::new(state.palette, base_paths.clone());
         let panels = panels::Panels::new(config.ui_sidebar_w, config.ui_inspector_w, config.ui_pages_w);
         let mut state = state;
@@ -318,6 +324,8 @@ impl HearthApp {
             model_lists,
             diff_panel,
             changes_read: None,
+            files_tab,
+            changes_of: None,
             worktrees_panel,
             worktree_clean_rx: None,
             turn_watch: Default::default(),
@@ -483,7 +491,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
+        let need = self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.files_tab.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
             // Hidden or minimised, it goes on with the first slow tick after the window is back.
             || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
@@ -2834,6 +2842,240 @@ mod tests {
         assert!(app.diff_panel.is_large() && !app.state.changes_seen());
         read(&mut ui, &mut app);
         crate::ui::tests_jobs::picture(&mut ui, "changes-large");
+    }
+
+    /// A repository with one commit, a changed file and a new one.
+    fn small_repo(folder: &Path) {
+        fs::create_dir_all(folder.join("src")).unwrap();
+        let g = |args: &[&str]| hearth_core::git::git(folder, args).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        fs::write(folder.join("src/lib.rs"), "pub fn add(a: u32, b: u32) -> u32 {\n    a + b\n}\n").unwrap();
+        g(&["add", "."]);
+        g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        fs::write(folder.join("src/lib.rs"), "// Changed.\n").unwrap();
+        fs::write(folder.join("notes.md"), "# Notes\n").unwrap();
+    }
+
+    /// Has the window go on until git and the files have answered.
+    fn all_read(ui: &mut Ui, app: &mut HearthApp) {
+        for _ in 0..1000 {
+            app.diff_panel.poll(ui);
+            app.files_tab.poll(ui);
+            app.poll_worktrees(ui);
+            app.follow_changes(ui);
+            if !app.diff_panel.is_waiting() && !app.files_tab.is_waiting() && !app.worktrees_panel.is_waiting() {
+                ui.layout();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("git and the files answered");
+    }
+
+    /// Presses "All files" in the changes, as the window does it.
+    fn press_all_files(ui: &mut Ui, app: &mut HearthApp) {
+        let button = app.diff_panel.all_files().unwrap();
+        assert!(ui.nodes[button].visible && app.diff_panel.handle(ui, hyperpane::widgets::UiEvent::Clicked(button)));
+        let action = app.diff_panel.take_action().expect("it asks the window");
+        app.handle_diff_action(ui, action);
+    }
+
+    fn press_changed_files(ui: &mut Ui, app: &mut HearthApp) {
+        let button = app.files_tab.changed_files().unwrap();
+        assert!(ui.nodes[button].visible && app.files_tab.handle(ui, hyperpane::widgets::UiEvent::Clicked(button)));
+        let action = app.files_tab.take_action().expect("it asks the window");
+        app.handle_files_action(ui, action);
+    }
+
+    #[test]
+    fn all_files_and_changed_files_lead_to_each_other_and_git_rests_behind_the_files() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("files-tab");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1420.0, 860.0);
+        let folder = tmp.paths.hearth_state_dir.join("plain");
+        small_repo(&folder);
+        for s in &mut app.state.snapshot.all_sessions {
+            s.cwd = Some(folder.clone());
+        }
+        app.open_diff_panel(&mut ui);
+        app.fit_panels(&mut ui);
+        all_read(&mut ui, &mut app);
+        assert!(app.state.changes_seen() && !app.state.files_seen());
+
+        press_all_files(&mut ui, &mut app);
+        assert!(app.state.files_seen() && !app.state.changes_seen() && ui.top_overlay().is_none());
+        assert!(!ui.nodes[app.ids.pages.changes].visible && ui.nodes[app.ids.pages.files].visible);
+        assert!(app.files_tab.is_waiting() && !app.diff_panel.is_waiting());
+        all_read(&mut ui, &mut app);
+        assert_eq!(app.files_tab.session(), Some("long"));
+        assert_eq!(ui.nodes[app.ids.pages.tab_changes].text(), "Changes 2", "the count stays");
+        app.zoom_pass.sync(&mut ui);
+        crate::ui::tests_jobs::picture(&mut ui, "files-beside");
+        app.diff_panel.run_ended(&mut ui, Some("long"));
+        app.follow_changes(&mut ui);
+        assert!(!app.diff_panel.is_waiting(), "no git runs behind the files");
+
+        // Both fit in the narrowest tab.
+        let edge = app.ids.aux_divider;
+        let wide = widths(&ui, &app)[1];
+        drag(&mut ui, &mut app, edge, wide - 300.0, 4);
+        let mut found = Vec::new();
+        assert!(app.state.files_seen() && widths(&ui, &app)[1] <= 361.0, "{:?}", widths(&ui, &app));
+        outside(&ui, app.ids.pages.files, "files", &mut found);
+        press_changed_files(&mut ui, &mut app);
+        assert!(app.state.changes_seen() && !app.state.files_seen());
+        assert!(app.diff_panel.is_waiting(), "the changes are read again when they are back");
+        all_read(&mut ui, &mut app);
+        app.zoom_pass.sync(&mut ui);
+        ui.layout();
+        outside(&ui, app.ids.pages.changes, "changes", &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+
+        // Another tab and back keeps the files; the header's Changes button always shows the changes.
+        press_all_files(&mut ui, &mut app);
+        app.state.show_pages_tab(&mut ui, &app.ids, false);
+        app.follow_changes(&mut ui);
+        app.state.show_changes_tab(&mut ui, &app.ids);
+        app.follow_changes(&mut ui);
+        assert!(app.state.files_seen());
+        app.open_diff_panel(&mut ui);
+        assert!(app.state.changes_seen());
+    }
+
+    #[test]
+    fn larger_keeps_the_worktree_and_the_chosen_file() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("files-larger");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1420.0, 860.0);
+        let (main, tree) = (tmp.paths.hearth_state_dir.join("project"), tmp.paths.hearth_state_dir.join("trees").join("feat"));
+        small_repo(&main);
+        hearth_core::git::git(&main, &["worktree", "add", "-q", "-b", "hearth/feat", tree.to_str().unwrap()]).unwrap();
+        fs::write(tree.join("src/only-here.rs"), "// In the worktree.\n").unwrap();
+        for s in &mut app.state.snapshot.all_sessions {
+            // A session can stand in a folder below the top.
+            s.cwd = Some(tree.join("src"));
+        }
+        app.open_diff_panel(&mut ui);
+        press_all_files(&mut ui, &mut app);
+        all_read(&mut ui, &mut app);
+        app.files_tab.press(&mut ui, "src");
+        app.files_tab.press(&mut ui, "src/only-here.rs");
+        all_read(&mut ui, &mut app);
+
+        app.handle_files_action(&mut ui, crate::files_tab::FilesAction::Larger);
+        let real = hearth_core::path_key::canonical_path;
+        let look = |app: &HearthApp| {
+            let (browse, file) = app.worktrees_panel.files_shown().expect("the sheet shows files");
+            assert_eq!((real(&browse.path), browse.worktree_slug.as_deref()), (real(&tree), Some("feat")));
+            assert_eq!(browse.session_id.as_deref(), Some("long"));
+            assert_eq!(file.as_deref(), Some("src/only-here.rs"));
+            assert_eq!(app.worktrees_panel.repo_root().map(|p| real(&p)), Some(real(&main)));
+        };
+        assert!(ui.top_overlay().is_some());
+        look(&app);
+        all_read(&mut ui, &mut app);
+        look(&app);
+        assert_eq!(app.files_tab.shown().unwrap().1.as_deref(), Some("src/only-here.rs"), "the tab keeps its own");
+        app.zoom_pass.sync(&mut ui);
+        crate::ui::tests_jobs::picture(&mut ui, "files-large");
+    }
+
+    #[test]
+    fn asking_about_a_file_names_it_from_the_sessions_own_folder() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("files-ask");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1420.0, 860.0);
+        let folder = tmp.paths.hearth_state_dir.join("plain");
+        small_repo(&folder);
+        for s in &mut app.state.snapshot.all_sessions {
+            s.cwd = Some(folder.join("src"));
+        }
+        app.open_diff_panel(&mut ui);
+        press_all_files(&mut ui, &mut app);
+        all_read(&mut ui, &mut app);
+        let full = folder.join("notes.md").to_string_lossy().replace('\\', "/");
+        for (path, said) in [("src/lib.rs", "@lib.rs ".to_string()), ("notes.md", format!("@{full} "))] {
+            ui.set_field_text(app.ids.composer, "");
+            app.handle_files_action(&mut ui, crate::files_tab::FilesAction::Ask { path: path.into() });
+            assert_eq!(ui.field_text(app.ids.composer), said);
+        }
+    }
+
+    #[test]
+    fn a_folder_without_git_opens_on_its_files() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("files-no-git");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1420.0, 860.0);
+        let (plain, repo) = (tmp.paths.hearth_state_dir.join("plain"), tmp.paths.hearth_state_dir.join("repo"));
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("list.txt"), "milk\n").unwrap();
+        small_repo(&repo);
+        for s in &mut app.state.snapshot.all_sessions {
+            s.cwd = Some(if s.id == "long" { plain.clone() } else { repo.clone() });
+        }
+        let other = app.state.snapshot.all_sessions.iter().find(|s| s.id != "long").unwrap().id.clone();
+        app.state.show_changes_tab(&mut ui, &app.ids);
+        app.follow_changes(&mut ui);
+        assert!(app.state.files_seen() && !app.diff_panel.is_waiting());
+        all_read(&mut ui, &mut app);
+        assert!(!ui.nodes[app.files_tab.changed_files().unwrap()].visible, "it has no changes to go back to");
+
+        // One with git shows its changes, and back again.
+        app.state.select_session(&mut ui, &mut app.ids, other.clone());
+        app.follow_changes(&mut ui);
+        assert!(app.state.changes_seen());
+        assert_eq!(app.diff_panel.beside_session(), Some(other.as_str()));
+        app.state.select_session(&mut ui, &mut app.ids, "long".into());
+        app.follow_changes(&mut ui);
+        assert!(app.state.files_seen());
+        app.open_diff_panel(&mut ui);
+        assert!(app.state.files_seen() && !app.diff_panel.is_waiting(), "the header's button leads there too");
+
+        // Files that the person chose stay for every session.
+        app.state.select_session(&mut ui, &mut app.ids, other.clone());
+        app.follow_changes(&mut ui);
+        press_all_files(&mut ui, &mut app);
+        for id in ["long".to_string(), other] {
+            app.state.select_session(&mut ui, &mut app.ids, id.clone());
+            app.follow_changes(&mut ui);
+            assert!(app.state.files_seen());
+            assert_eq!(app.files_tab.session(), Some(id.as_str()));
+        }
+    }
+
+    #[test]
+    fn with_no_room_beside_all_files_opens_the_project_sheet() {
+        crate::theme::set_zoom(1.0);
+        let tmp = TempStateDir::new("files-narrow");
+        let (mut ui, mut app) = panels_app(&tmp, 4, 1020.0, 640.0);
+        let folder = tmp.paths.hearth_state_dir.join("plain");
+        small_repo(&folder);
+        for s in &mut app.state.snapshot.all_sessions {
+            s.cwd = Some(folder.clone());
+        }
+        app.open_diff_panel(&mut ui);
+        assert!(app.diff_panel.is_large());
+        app.diff_panel.show_file(Path::new("notes.md"));
+        all_read(&mut ui, &mut app);
+        press_all_files(&mut ui, &mut app);
+        assert!(!app.diff_panel.is_large() && !app.state.files_seen() && ui.top_overlay().is_some());
+        all_read(&mut ui, &mut app);
+        let (browse, file) = app.worktrees_panel.files_shown().expect("the sheet shows files");
+        assert!(browse.is_main());
+        assert_eq!(file.as_deref(), Some("notes.md"), "the file whose changes were read stays chosen");
+        assert_eq!(hearth_core::path_key::canonical_path(&browse.path), hearth_core::path_key::canonical_path(&folder));
+        app.zoom_pass.sync(&mut ui);
+        crate::ui::tests_jobs::picture(&mut ui, "files-narrow");
+
+        // A deleted file has changes and nothing to read: the sheet opens with none chosen.
+        app.worktrees_panel.close(&mut ui);
+        fs::remove_file(folder.join("src/lib.rs")).unwrap();
+        app.open_diff_panel(&mut ui);
+        app.diff_panel.show_file(Path::new("src/lib.rs"));
+        all_read(&mut ui, &mut app);
+        assert_eq!(app.diff_panel.chosen_path().as_deref(), Some(Path::new("src/lib.rs")));
+        press_all_files(&mut ui, &mut app);
+        assert_eq!(app.worktrees_panel.files_shown().expect("the sheet shows files").1, None);
     }
 
     /// Adds to `found` what is visible in `panel` and reaches past its sides.

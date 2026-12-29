@@ -3,7 +3,7 @@
 //! drops the wait for the one before.
 
 use hearth_core::git::{
-    commit_files, commit_patch, default_branch, git, head_at, leave_out_older, look_at_revert, oldest_note, revert_file, session_changes,
+    commit_files, commit_patch, default_branch, git, head_at, is_sensitive_file, leave_out_older, look_at_revert, oldest_note, revert_file, session_changes,
     session_patch, turn_files, turn_patch, undo_revert, FileChange, Reverted, SessionChanges, Unsaved,
 };
 use crate::turn_log::TurnTrees;
@@ -73,6 +73,8 @@ pub enum Answer {
     Changes(Result<Loaded, Problem>),
     CommitFiles(Result<Vec<FileChange>, String>),
     Patch(Result<String, String>),
+    /// The patch was not read: the file may hold keys or passwords, and a window can be shared or photographed.
+    Hidden,
 }
 
 impl Job {
@@ -93,6 +95,8 @@ pub fn run(job: Job) -> Answer {
         Job::Changes { checkout, begun } => Answer::Changes(load_changes(&checkout, begun)),
         Job::CommitFiles { checkout, sha } => Answer::CommitFiles(commit_files(&checkout, &sha)),
         Job::TurnFiles { checkout, turn } => Answer::CommitFiles(turn_files(&checkout, &turn.store, &turn.before, &turn.after)),
+        // The rule of Files and of the phone, whatever the patch is of.
+        Job::Patch { file, .. } if is_sensitive_file(&file.to_string_lossy()) => Answer::Hidden,
         Job::Patch { checkout, scope, file } => Answer::Patch(match scope {
             Scope::Since(fork_point) => session_patch(&checkout, &fork_point, Some(file.as_path())),
             Scope::Commit(sha) => commit_patch(&checkout, &sha, Some(file.as_path())),
@@ -352,6 +356,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         let files: Vec<_> = loaded.unwrap().changes.files.iter().map(|f| f.path.display().to_string()).collect();
         assert_eq!(files, ["goes.txt", "grows.txt", "moved/goes.txt", "new.txt", "saved.txt"]);
+    }
+
+    #[test]
+    fn the_patch_of_a_file_that_may_hold_secrets_is_never_read() {
+        let repo = std::env::temp_dir().join(format!("hearth-diff-secrets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let g = |args: &[&str]| git(&repo, &[&["-c", "user.name=t", "-c", "user.email=t@t"][..], args].concat()).unwrap();
+        g(&["init", "-q", "-b", "main"]);
+        let secret = [".env", "sub/.env.local", "server.key", "sub/cert.pem", "serve.json"];
+        let write = |text: &str| secret.iter().chain(&["plain.txt"]).for_each(|f| std::fs::write(repo.join(f), text).unwrap());
+        for text in ["made-up-one\n", "made-up-two\n"] {
+            write(text);
+            g(&["add", "."]);
+            g(&["commit", "-q", "-m", "a turn"]);
+        }
+        write("made-up-three\n");
+        let sha = g(&["rev-parse", "HEAD"]).trim().to_string();
+        let patch = |scope: &Scope, file: &str| run(Job::Patch { checkout: repo.clone(), scope: scope.clone(), file: file.into() });
+        let scopes = [Scope::Since(sha.clone()), Scope::Commit(sha)];
+        let hidden: Vec<Answer> = scopes.iter().flat_map(|s| secret.iter().map(|f| patch(s, f)).collect::<Vec<_>>()).collect();
+        let plain: Vec<Answer> = scopes.iter().map(|s| patch(s, "plain.txt")).collect();
+        let _ = std::fs::remove_dir_all(&repo);
+        assert!(hidden.len() == 10 && hidden.iter().all(|a| *a == Answer::Hidden), "{hidden:?}");
+        assert!(plain.iter().all(|a| matches!(a, Answer::Patch(Ok(text)) if text.contains("made-up"))), "{plain:?}");
     }
 
     #[test]

@@ -7,16 +7,26 @@
 use super::HearthApp;
 use crate::diff_panel::DiffAction;
 use crate::diff_view::DiffTarget;
+use crate::files_tab::FilesAction;
 use crate::platform_os::copy_to_clipboard;
 use crate::ui::{format_prompt_with_attachments, ViewMode};
-use crate::worktrees_panel::{format_ask_mention, format_clean_done, WorktreesAction};
+use crate::worktrees_panel::{format_ask_mention, format_clean_done, BrowseCheckout, WorktreesAction};
 use hearth_core::artifact_scan::normalize_path_key;
-use hearth_core::git::{cleanup_branch, create_task_worktree};
-use hearth_core::{Provider, RunRequest, TrackedWorktree, WorktreeStatus};
+use hearth_core::git::{cleanup_branch, create_task_worktree, top_of};
+use hearth_core::path_key::{canonical_path, lexical_normalize, path_parts};
+use hearth_core::{Provider, RunRequest, SessionRecord, TrackedWorktree, WorktreeStatus};
 use hyperpane::widgets::Ui;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
+
+/// `file` of `checkout` as a session at work in `folder` finds it: from that folder when it lies inside, else its full path.
+fn named_from(folder: Option<&Path>, checkout: &Path, file: &str) -> String {
+    let full = lexical_normalize(&checkout.join(file));
+    let above = folder.map(|f| path_parts(&lexical_normalize(f))).filter(|f| path_parts(&full).starts_with(f));
+    let named: PathBuf = full.components().skip(above.map_or(0, |f| f.len())).collect();
+    named.to_string_lossy().replace('\\', "/")
+}
 
 impl HearthApp {
     /// Persists a custom human title for the active session and refreshes header & sidebar immediately.
@@ -320,6 +330,97 @@ impl HearthApp {
         self.worktrees_panel.open(ui, repo_name, repo_root, tracked, sessions);
     }
 
+    /// Opens the Project sheet on the files of `folder`'s checkout, with `file` chosen. A worktree opens under the project
+    /// it belongs to.
+    pub(crate) fn open_files_sheet(&mut self, ui: &mut Ui, folder: &Path, session: Option<&SessionRecord>, file: Option<String>) {
+        // Names are compared first: where a path really leads asks the disk, for every project there is.
+        let key = normalize_path_key;
+        let real = |p: &Path| normalize_path_key(&canonical_path(p));
+        let last = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+        let checkout = top_of(folder);
+        let main = hearth_core::repo::main_folder(&checkout).unwrap_or_else(|| checkout.clone());
+        let (here, main_key) = (key(&checkout), key(&main));
+        let repos = &self.state.snapshot.repos;
+        let known = repos.iter().find(|r| r.path.as_deref().is_some_and(|p| key(p) == main_key)).or_else(|| {
+            let main_real = real(&main);
+            repos.iter().find(|r| r.path.as_deref().is_some_and(|p| real(p) == main_real))
+        });
+        let repo_name = known
+            .map(|r| r.name.clone())
+            .or_else(|| session.map(|s| s.repo.clone()).filter(|name| !name.is_empty()))
+            .unwrap_or_else(|| last(&main));
+        let repo_root = known.and_then(|r| r.path.clone()).unwrap_or_else(|| main.clone());
+        let tracked = self.tracked_worktrees_for(&repo_root);
+        let named = tracked.iter().find(|w| key(&w.path) == here);
+        let browse = if here == main_key || (named.is_none() && real(&checkout) == real(&main)) {
+            BrowseCheckout::main(repo_root.clone())
+        } else {
+            let own = named.or_else(|| {
+                let here_real = real(&checkout);
+                tracked.iter().find(|w| real(&w.path) == here_real)
+            });
+            BrowseCheckout {
+                worktree_slug: Some(own.map_or_else(|| last(&checkout), |w| w.slug.clone())),
+                branch: own.map(|w| w.branch.clone()).or_else(|| session.and_then(|s| s.branch.clone())),
+                session_id: session.map(|s| s.id.clone()),
+                started_at: session.and_then(|s| s.started_at),
+                path: checkout,
+            }
+        };
+        self.close_all_pickers(ui);
+        self.context_menus.close(ui);
+        let sessions = self.session_refs();
+        self.worktrees_panel.open_files(ui, repo_name, repo_root, tracked, sessions, browse, file);
+    }
+
+    /// "All files" in the changes: they take the tab's place when the changes stand there with room beside the
+    /// conversation, else the Project sheet opens on them.
+    fn show_all_files(&mut self, ui: &mut Ui) {
+        let Some(target) = self.diff_panel.target().cloned() else { return };
+        let top = |p: &Path| normalize_path_key(&top_of(p));
+        // The changes can be of a turn that worked in another folder than the session's own.
+        let own = self.state.selected_session().and_then(|s| self.folder_of(s)).is_some_and(|f| top(&f) == top(&target.checkout));
+        let beside = self.diff_panel.beside_session().is_some_and(|id| self.state.selected_session_id.as_deref() == Some(id));
+        if beside && own && self.state.page_fits_beside(ui, &self.ids) {
+            self.state.show_files(ui, &self.ids, true);
+            self.follow_changes(ui);
+            // The button that was pressed is out of sight: the keyboard goes to the way back.
+            ui.focus(self.files_tab.changed_files(), ui.focus_visible);
+            return;
+        }
+        // The file whose changes were read stays chosen, unless it was deleted: closing forgets it.
+        let file = self.diff_panel.chosen_path().filter(|f| target.checkout.join(f).is_file());
+        let file = file.map(|f| f.to_string_lossy().replace('\\', "/"));
+        self.diff_panel.close(ui);
+        let session = self.state.snapshot.find_session(&target.session_id).cloned();
+        self.open_files_sheet(ui, &target.checkout, session.as_ref(), file);
+    }
+
+    /// Carries out what the Changes tab's files ask.
+    pub(crate) fn handle_files_action(&mut self, ui: &mut Ui, action: FilesAction) {
+        match action {
+            FilesAction::ShowChanges => {
+                self.state.show_files(ui, &self.ids, false);
+                self.follow_changes(ui);
+                ui.focus(self.diff_panel.all_files(), ui.focus_visible);
+            }
+            FilesAction::Ask { path } => {
+                // The tab lists from the checkout's top; the session may be at work in a folder below it.
+                let folder = self.state.selected_session().and_then(|s| self.folder_of(s));
+                let path = match self.files_tab.shown() {
+                    Some((checkout, _)) => named_from(folder.as_deref(), &checkout, &path),
+                    None => path,
+                };
+                self.handle_worktrees_action(ui, WorktreesAction::AskAboutFile { path });
+            }
+            FilesAction::Larger => {
+                let Some((checkout, file)) = self.files_tab.shown() else { return };
+                let session = self.state.selected_session().cloned();
+                self.open_files_sheet(ui, &checkout, session.as_ref(), file);
+            }
+        }
+    }
+
     /// Polls the Worktrees sheet's background worker and runs any resulting follow-up action.
     pub(crate) fn poll_worktrees(&mut self, ui: &mut Ui) {
         if self.worktrees_panel.poll(ui) {
@@ -431,6 +532,7 @@ impl HearthApp {
     pub(crate) fn handle_diff_action(&mut self, ui: &mut Ui, action: DiffAction) {
         match action {
             DiffAction::SaveFilesWidth(w) => self.save_diff_files_width(ui, w),
+            DiffAction::ShowFiles => self.show_all_files(ui),
             DiffAction::SendReview { prompt } => {
                 ui.set_field_text(self.ids.composer, &prompt);
                 if self.state.selected_session_id.is_some() {
@@ -449,6 +551,26 @@ impl HearthApp {
                 }
                 self.state.refresh_banner(ui, &self.ids);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_named_from_the_sessions_folder_or_in_full() {
+        let top = Path::new("D:/code/pear");
+        let named = |folder: &str, file: &str| named_from(Some(Path::new(folder)), top, file);
+        assert_eq!(named("D:/code/pear", "crates/foo/src/a.rs"), "crates/foo/src/a.rs");
+        assert_eq!(named("D:/code/pear/crates/foo", "crates/foo/src/a.rs"), "src/a.rs");
+        assert_eq!(named("D:/code/pear/crates/bar/../foo/", "crates/foo/src/a.rs"), "src/a.rs");
+        assert_eq!(named("D:/code/pear/crates/foo", "README.md"), "D:/code/pear/README.md");
+        assert_eq!(named("D:/code/pear/crates/foo", "crates/foo-two/a.rs"), "D:/code/pear/crates/foo-two/a.rs", "only whole names count");
+        assert_eq!(named_from(None, top, "README.md"), "D:/code/pear/README.md");
+        if cfg!(windows) {
+            assert_eq!(named("d:\\Code\\Pear\\Crates\\foo", "crates/foo/src/a.rs"), "src/a.rs");
         }
     }
 }

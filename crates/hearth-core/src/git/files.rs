@@ -15,6 +15,9 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_DIR_ENTRIES: usize = 300;
 /// Maximum files returned for a flattened repository tree listing. The listing says when there are more.
 pub const MAX_TREE_ENTRIES: usize = 50_000;
+/// The most folders looked into below one without git: a session may be opened in a home folder. The listing says when
+/// there are more.
+const MAX_NON_GIT_DIRS: usize = 2_000;
 /// Default maximum bytes read for a file preview.
 pub const DEFAULT_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -66,8 +69,23 @@ pub struct FilePreview {
     pub size: u64,
 }
 
-/// Files whose contents or diff hunks could expose private keys or environment secrets.
+/// Folders of the assistants, of Hearth and of other programs that keep sign-ins and keys.
+const PRIVATE_FOLDERS: [&str; 7] = [".claude", ".gemini", ".t3", ".ssh", ".aws", ".gnupg", ".hearth"];
+/// Folders that a listing without git leaves out: no `.gitignore` says so there.
+const BUILT_FOLDERS: [&str; 2] = ["node_modules", "target"];
+
+/// Whether a folder or file called `name` is one of `names`. Windows takes `.ssh.` and `.SSH` for `.ssh`.
+fn is_one_of(name: &str, names: &[&str]) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    names.iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// Files whose contents or diff hunks could expose private keys, sign-ins or environment secrets: by their name, or as they
+/// lie in one of [`PRIVATE_FOLDERS`]. `rel` starts at the project: a worktree may itself lie in such a folder.
 pub fn is_sensitive_file(rel: &str) -> bool {
+    if rel.split(['/', '\\']).any(|part| is_one_of(part, &PRIVATE_FOLDERS)) {
+        return true;
+    }
     let base = rel
         .rsplit(['/', '\\'])
         .next()
@@ -75,9 +93,13 @@ pub fn is_sensitive_file(rel: &str) -> bool {
         .trim_end_matches(['.', ' '])
         .to_ascii_lowercase();
     base.starts_with(".env")
+        || base.ends_with(".env")
         || base == ".npmrc"
         || base == ".netrc"
         || base == ".git-credentials"
+        || base == ".credentials.json"
+        || base == "credentials"
+        || base == ".pgpass"
         || base.ends_with(".pem")
         || base.ends_with(".key")
         || base.ends_with(".p12")
@@ -89,6 +111,7 @@ pub fn is_sensitive_file(rel: &str) -> bool {
         || base == "id_ed25519"
         || base == "id_ecdsa"
         || base == "id_dsa"
+        || (base.starts_with("id_") && base.ends_with("_sk"))
         || base == "serve.json"
 }
 
@@ -315,38 +338,45 @@ pub fn list_repo_dir(repo: &Path, sub: &str) -> Result<Vec<RepoEntry>, String> {
 }
 
 /// Every file under `top`, a folder without git, the ones nearest to it first. Links are not followed: one may lead out,
-/// or round in a circle.
-fn files_without_git(top: &Path, cap: usize) -> Vec<String> {
+/// or round in a circle. Private folders and what programs build are left out. True beside them when there are more than
+/// `cap` files, or more than [`MAX_NON_GIT_DIRS`] folders to look into.
+fn files_without_git(top: &Path, cap: usize) -> (Vec<String>, bool) {
     let mut files = Vec::new();
     let mut folders = std::collections::VecDeque::from([String::new()]);
+    let mut looked_into = 0;
     while let Some(folder) = folders.pop_front() {
+        if looked_into == MAX_NON_GIT_DIRS {
+            return (files, true);
+        }
+        looked_into += 1;
         for entry in std::fs::read_dir(top.join(&folder)).into_iter().flatten().flatten() {
             let Ok(kind) = entry.file_type() else { continue };
             let name = entry.file_name().to_string_lossy().into_owned();
+            let left_out = kind.is_dir() && (is_one_of(&name, &[".git"]) || is_one_of(&name, &PRIVATE_FOLDERS) || is_one_of(&name, &BUILT_FOLDERS));
             let rel = if folder.is_empty() { name } else { format!("{folder}/{name}") };
-            if kind.is_dir() && !has_git_component(Path::new(&rel)) {
+            if kind.is_dir() && !left_out {
                 folders.push_back(rel);
             } else if kind.is_file() {
-                files.push(rel);
-                if files.len() > cap {
-                    return files;
+                if files.len() == cap {
+                    return (files, true);
                 }
+                files.push(rel);
             }
         }
     }
-    files
+    (files, false)
 }
 
 /// Lists tracked + untracked non-ignored files in `repo` (filtered by optional case-insensitive substring `filter`),
-/// tagged with git status (`M`/`A`/`?`) and capped at `max_entries`. A folder without git lists all its files.
-/// `size` stays empty: reading it for each file is what takes long.
+/// tagged with git status (`M`/`A`/`?`) and capped at `max_entries`. A folder without git lists
+/// what [`files_without_git`] finds. `size` stays empty: reading it for each file is what takes long.
 pub fn list_repo_tree(repo: &Path, filter: &str, max_entries: usize) -> Result<RepoDirListing, String> {
     let top = top_of(repo);
-    let (names, statuses) = if is_in_repo(&top) {
+    let ((names, more), statuses) = if is_in_repo(&top) {
         std::thread::scope(|threads| {
             let statuses = threads.spawn(|| status_map(&top));
             let out = git(&top, &["ls-files", "-co", "--exclude-standard", "-z"])?;
-            Ok::<_, String>((out.split('\0').map(str::to_string).collect(), statuses.join().unwrap_or_default()))
+            Ok::<_, String>(((out.split('\0').map(str::to_string).collect::<Vec<_>>(), false), statuses.join().unwrap_or_default()))
         })?
     } else if top.is_dir() {
         (files_without_git(&top, MAX_TREE_ENTRIES), HashMap::new())
@@ -374,7 +404,7 @@ pub fn list_repo_tree(repo: &Path, filter: &str, max_entries: usize) -> Result<R
         files.push(RepoEntry { name, path: rel, is_dir: false, size: None, status, sensitive });
     }
     files.sort_by_cached_key(|f| f.path.to_ascii_lowercase());
-    let truncated = files.len() > cap;
+    let truncated = more || files.len() > cap;
     files.truncate(cap);
     Ok(RepoDirListing { entries: files, truncated })
 }
@@ -491,6 +521,102 @@ mod tests {
         for bad in ["../outside", ".git/config", ".git./config", "server.key.", "file ", "C:/Windows/win.ini"] {
             assert!(clean_repo_rel_path(bad, false).is_err(), "{bad:?} must be refused");
         }
+    }
+
+    #[test]
+    fn keys_and_the_folders_of_programs_are_sensitive_wherever_they_lie() {
+        for hidden in [
+            ".credentials.json", "sub/.credentials.json", "credentials", "sub/Credentials", ".pgpass", "prod.env", "deploy/Prod.ENV",
+            "id_ed25519", "id_ed25519_sk", "keys/id_ecdsa_sk", ".claude/settings.json", r"sub\.Claude\a.md", ".gemini/a.json",
+            ".t3/userdata/a.txt", ".ssh/id_ed25519", ".ssh/config", ".ssh./config", ".aws/config", ".gnupg/a", ".hearth/config.json",
+        ] {
+            assert!(is_sensitive_file(hidden), "{hidden}");
+        }
+        for open in [
+            "src/main.rs", "environment.md", "env", "src/env.rs", "credentials/mod.rs", "credentials.rs", "id_ed25519.pub", "id_ed25519_sk.pub",
+            "task_sk", "claude/a.md", "ssh/a.rs", ".github/workflows/a.yml", ".claude-plugin/a.json",
+        ] {
+            assert!(!is_sensitive_file(open), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_secret_is_never_read_with_or_without_git() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repo, plain) = (tmp.path().join("repo"), tmp.path().join("plain"));
+        init_repo(&repo);
+        for top in [&repo, &plain] {
+            for file in [".credentials.json", "prod.env", ".claude/settings.json", ".ssh/id_ed25519"] {
+                std::fs::create_dir_all(top.join(file).parent().unwrap()).unwrap();
+                std::fs::write(top.join(file), "SECRET\n").unwrap();
+                let read = read_repo_file(top, file, 1024).unwrap();
+                assert!(read.sensitive && read.text.is_none(), "{file}");
+            }
+        }
+    }
+
+    /// The name that was asked for says nothing; where it leads does.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_to_a_private_folder_does_not_open_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+        std::fs::write(tmp.path().join(".claude/settings.json"), "SECRET\n").unwrap();
+        let mut link = std::process::Command::new("cmd.exe");
+        link.args(["/C", "mklink", "/J"]).arg(tmp.path().join("plain")).arg(tmp.path().join(".claude"));
+        crate::model::hide_console_window(&mut link);
+        assert!(link.output().unwrap().status.success());
+        let read = read_repo_file(tmp.path(), "plain/settings.json", 1024).unwrap();
+        assert_eq!((read.path.as_str(), read.sensitive, read.text), (".claude/settings.json", true, None));
+    }
+
+    #[test]
+    fn a_folder_without_git_leaves_out_private_and_built_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        for folder in [".Claude", ".gemini", ".t3", ".ssh", ".aws", ".gnupg", ".hearth", "node_modules", "target", "src"] {
+            for at in [folder.to_string(), format!("app/{folder}")] {
+                std::fs::create_dir_all(tmp.path().join(&at)).unwrap();
+                std::fs::write(tmp.path().join(at).join("a.txt"), "").unwrap();
+            }
+        }
+        // A project below it that has git.
+        std::fs::create_dir_all(tmp.path().join("app/.git")).unwrap();
+        std::fs::write(tmp.path().join("app/.git/config"), "").unwrap();
+        // A file of that name is no folder.
+        std::fs::write(tmp.path().join("app/src/target"), "").unwrap();
+        let tree = list_repo_tree(tmp.path(), "", MAX_TREE_ENTRIES).unwrap();
+        assert_eq!(tree.entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["app/src/a.txt", "app/src/target", "src/a.txt"]);
+        assert!(!tree.truncated);
+    }
+
+    #[test]
+    fn a_folder_without_git_is_looked_through_only_so_far_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("near.txt"), "").unwrap();
+        // The folder itself is one of them.
+        for i in 1..MAX_NON_GIT_DIRS {
+            std::fs::create_dir(tmp.path().join(format!("d{i:04}"))).unwrap();
+        }
+        let listed = |filter: &str| {
+            let tree = list_repo_tree(tmp.path(), filter, MAX_TREE_ENTRIES).unwrap();
+            (tree.entries.len(), tree.truncated)
+        };
+        assert_eq!(listed(""), (1, false));
+        std::fs::create_dir(tmp.path().join("one-more")).unwrap();
+        assert_eq!(listed(""), (1, true));
+        assert_eq!(listed("no such name"), (0, true), "it may be in a folder that was not looked into");
+    }
+
+    #[test]
+    fn a_folder_without_git_with_too_many_files_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(tmp.path().join(name), "").unwrap();
+        }
+        assert_eq!(files_without_git(tmp.path(), 3).0.len(), 3);
+        assert!(!files_without_git(tmp.path(), 3).1);
+        let (some, more) = files_without_git(tmp.path(), 2);
+        assert_eq!((some.len(), more), (2, true));
     }
 
     /// The first 2,000 names were taken before they were sorted, and nobody was told that more were left out.

@@ -1,4 +1,4 @@
-//! The Inspector's tabs: Session (its sections), Changes (`diff_panel` stands in it), Phone (`phone_tab`) and Pages, the HTML pages of the session and websites (`site`),
+//! The Inspector's tabs: Session (its sections), Changes (`diff_panel` stands in it, or `files_tab` with all files), Phone (`phone_tab`) and Pages, the HTML pages of the session and websites (`site`),
 //! shown beside the conversation. A page can go large in the centre and back; it is the same view that moves, so nothing loads again.
 
 use super::inspector::AuxFileRow;
@@ -16,6 +16,8 @@ pub struct PagesIds {
     /// Where the changes stand, and what is said there while no session is chosen.
     pub changes: Id,
     changes_none: Id,
+    /// Where all files of the session's folder stand, in place of its changes.
+    pub files: Id,
     pub tab_pages: Id,
     /// What the Pages tab shows: the list, or the bar, the note and the page.
     pub(crate) view: Id,
@@ -43,6 +45,10 @@ pub struct PagesState {
     pub on: bool,
     /// The Changes tab is.
     pub changes: bool,
+    /// It shows all files instead of the changed ones.
+    pub files: bool,
+    /// It does so by itself, because the session's folder has no git; nobody chose it.
+    pub files_alone: bool,
     /// How many files the session changed, once known.
     pub changed: Option<usize>,
     session: Option<String>,
@@ -69,6 +75,9 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: [Id; 3], p: &Palette, f: 
     ui.set_name(changes, "Changes of this session");
     let changes_none = ui.text(changes, Label::new("Choose a session to see what it changed.", f.sans, TEXT_SECONDARY, p.body), Style::new().pad(14.0, 14.0, 14.0, 8.0));
     ui.set_visible(changes, false);
+    let files = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
+    ui.set_name(files, "Files panel");
+    ui.set_visible(files, false);
     let view = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.set_name(view, "Pages of this session");
     let mut site = super::site::build_site(ui, view, p, f);
@@ -119,7 +128,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: [Id; 3], p: &Palette, f: 
     ui.set_visible(open, false);
     ui.set_visible(note, false);
     ui.set_visible(btn_page, false);
-    PagesIds { tab_session: tabs[0], tab_changes: tabs[1], changes, changes_none, tab_pages: tabs[2], view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
+    PagesIds { tab_session: tabs[0], tab_changes: tabs[1], changes, changes_none, files, tab_pages: tabs[2], view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
@@ -159,12 +168,25 @@ impl RelayUiState {
         self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.aux_shows() && self.pages.on))
     }
 
-    /// The Changes tab can be seen now.
+    /// The Changes tab can be seen now, with the changes in it.
     pub fn changes_seen(&self) -> bool {
-        self.pages.changes && self.view == ViewMode::Focus && self.aux_shows()
+        self.pages.changes && !self.pages.files && self.view == ViewMode::Focus && self.aux_shows()
     }
 
-    /// Shows the Changes tab, and the Inspector when it is closed.
+    /// The Changes tab can be seen now, with all files in it.
+    pub fn files_seen(&self) -> bool {
+        self.pages.changes && self.pages.files && self.view == ViewMode::Focus && self.aux_shows()
+    }
+
+    /// Puts all files in the Changes tab, or the changes back.
+    pub fn show_files(&mut self, ui: &mut Ui, ids: &Ids, files: bool) {
+        self.pages.files = files;
+        self.pages.files_alone = false;
+        self.sync_pages(ui, ids);
+        ui.damage_all();
+    }
+
+    /// Shows the Changes tab, as it was left, and the Inspector when it is closed.
     pub fn show_changes_tab(&mut self, ui: &mut Ui, ids: &Ids) {
         self.show_pages_tab(ui, ids, false);
         self.pages.changes = true;
@@ -250,7 +272,8 @@ impl RelayUiState {
             ui.set_name(id, &format!("{name} tab{}", if on { ", selected" } else { "" }));
         }
         ui.set_visible(ids.aux_list, session);
-        ui.set_visible(t.changes, self.pages.changes);
+        ui.set_visible(t.changes, self.pages.changes && !self.pages.files);
+        ui.set_visible(t.files, self.pages.changes && self.pages.files);
         self.sync_phone(ui, ids);
         ui.set_visible(t.view, self.pages.on || self.site.large);
         ui.set_visible(t.list, !beside && !self.site.open);

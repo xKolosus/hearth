@@ -181,6 +181,7 @@ impl RelayUiState {
         let now = Utc::now();
         clocks::tick(ui, now);
         self.refresh_banner(ui, ids);
+        self.tick_elsewhere(ui, ids, now);
         let drawn = self.chart_data.borrow().now;
         if now.timestamp() / 60 != drawn.timestamp() / 60 {
             // A limit may have started over since.

@@ -9,6 +9,7 @@ mod diff_key;
 mod diff_panel;
 mod diff_view;
 mod drafts;
+mod files_tab;
 mod folder_box;
 mod format;
 mod links;
@@ -169,6 +170,10 @@ impl HearthApp {
             return true;
         }
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
+            return true;
+        }
+        if mods == Mods::NONE && self.files_tab.key(ui, key) {
+            self.sync_thumb_timer(ctx);
             return true;
         }
         if self.state.site_in_view() && ui.top_overlay().is_none() {
@@ -354,6 +359,7 @@ impl HearthApp {
             self.state.drain_bg_tasks(ui, &mut self.ids);
             self.state.drain_lightbox(ui, &self.ids);
             self.diff_panel.poll(ui);
+            self.files_tab.poll(ui);
             self.poll_worktrees(ui);
             self.drain_worktree_clean(ui);
             self.drain_turns(ui);
@@ -410,6 +416,7 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
         }
         self.diff_panel.poll(ui);
+        self.files_tab.poll(ui);
         if picker::is_on_screen(ctx.hwnd() as isize) {
             self.follow_changes(ui);
         }
@@ -463,6 +470,13 @@ impl HearthApp {
             self.follow_drag(ui, ctx);
             if let Some(action) = self.diff_panel.take_action() {
                 self.handle_diff_action(ui, action);
+            }
+            self.sync_thumb_timer(ctx);
+            return;
+        }
+        if self.files_tab.handle(ui, ev) {
+            if let Some(action) = self.files_tab.take_action() {
+                self.handle_files_action(ui, action);
             }
             self.sync_thumb_timer(ctx);
             return;
@@ -546,6 +560,10 @@ impl HearthApp {
         if let UiEvent::Clicked(id) = ev {
             if let Some(sid) = self.state.handle_elsewhere(ui, &self.ids, id) {
                 self.continue_here(ui, &sid);
+            } else if self.state.wants_new_session(&self.ids, id) {
+                self.draft_session(ui);
+                self.sync_thumb_timer(ctx);
+                return;
             }
         }
         match self.state.handle_titlebar_event(ui, &mut self.ids, &ev) {

@@ -3,6 +3,7 @@
 //! interactive terminal launch, and area claims / build lock coordination.
 
 use crate::folder_box::FolderAnswer;
+use crate::files_tab::without_git;
 use std::path::PathBuf;
 use super::open_again::FirstAnswer;
 use super::HearthApp;
@@ -222,19 +223,36 @@ impl HearthApp {
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        let repo_path = || self.state.snapshot.repos.iter().find(|r| r.name == sel.repo).and_then(|r| r.path.clone());
-        let Some(checkout) = sel.cwd.clone().or_else(repo_path) else {
+        let Some(checkout) = self.folder_of(&sel) else {
             self.state.toast = Some(format!("Session {} has no folder to read its changes from.", sel.short_id()));
             self.state.refresh_banner(ui, &self.ids);
             return;
         };
-        self.show_changes(ui, DiffTarget { session_id: sel.id.clone(), checkout, begun: sel.started_at });
+        if !without_git(&checkout) {
+            self.show_changes(ui, DiffTarget { session_id: sel.id.clone(), checkout, begun: sel.started_at });
+        } else if self.state.page_fits_beside(ui, &self.ids) {
+            // It has no changes to show, and it has files. What the tab showed before is another session's.
+            self.diff_panel.leave_tab(ui);
+            self.changes_of = None;
+            self.state.show_changes_tab(ui, &self.ids);
+            self.follow_changes(ui);
+        } else {
+            self.open_files_sheet(ui, &checkout, Some(&sel), None);
+        }
+    }
+
+    /// The folder `s` works in, else its repository's.
+    pub(crate) fn folder_of(&self, s: &SessionRecord) -> Option<PathBuf> {
+        let repo = || self.state.snapshot.repos.iter().find(|r| r.name == s.repo).and_then(|r| r.path.clone());
+        s.cwd.clone().or_else(repo)
     }
 
     /// Shows `target`'s changes in the Inspector's tab, or large when there is no room beside the conversation.
     pub(crate) fn show_changes(&mut self, ui: &mut Ui, target: DiffTarget) {
         if self.state.page_fits_beside(ui, &self.ids) && self.state.selected_session_id.as_deref() == Some(target.session_id.as_str()) {
             self.state.show_changes_tab(ui, &self.ids);
+            self.state.show_files(ui, &self.ids, false);
+            self.changes_of = Some(target.session_id.clone());
             self.changes_read = self.state.selected_session().map(|s| s.updated_at);
             self.diff_panel.open_beside(ui, target, self.ids.pages.changes);
             self.follow_changes(ui);
@@ -244,19 +262,28 @@ impl HearthApp {
     }
 
     /// Keeps the Changes tab on the chosen session, and reads its changes again when the session went on. Cheap when
-    /// nothing changed: it runs after each frame.
+    /// nothing changed: it runs after each frame. While the tab shows all files, git is left alone.
     pub(crate) fn follow_changes(&mut self, ui: &mut Ui) {
-        if !self.state.changes_seen() {
-            self.changes_read = None;
+        if !self.state.changes_seen() && !self.state.files_seen() {
+            (self.changes_read, self.changes_of) = (None, None);
+            self.files_tab.out_of_sight();
             return;
         }
+        self.choose_files_without_git(ui);
+        if self.state.files_seen() {
+            self.changes_read = None;
+            self.diff_panel.rest();
+            self.follow_files(ui);
+            return;
+        }
+        self.files_tab.out_of_sight();
+        self.diff_panel.wake();
         if self.diff_panel.is_large() {
             return;
         }
         let chosen = self.state.selected_session().and_then(|s| {
-            let folder = || self.state.snapshot.repos.iter().find(|r| r.name == s.repo).and_then(|r| r.path.clone());
             let same = self.diff_panel.beside_session() == Some(s.id.as_str());
-            let target = if same { None } else { Some((s.id.clone(), s.cwd.clone().or_else(folder)?, s.started_at)) };
+            let target = if same { None } else { Some((s.id.clone(), self.folder_of(s)?, s.started_at)) };
             Some((s.updated_at, target))
         });
         let some = chosen.is_some();
@@ -273,6 +300,44 @@ impl HearthApp {
             Some(_) => {}
         }
         self.state.tell_changes(ui, &self.ids, some, self.diff_panel.changed().filter(|_| some));
+    }
+
+    /// A session whose folder has no git shows its files at once; the next one with git shows its changes again, unless
+    /// the person chose the files. Looked at once for each session that comes into the tab.
+    fn choose_files_without_git(&mut self, ui: &mut Ui) {
+        let Some(s) = self.state.selected_session() else {
+            self.changes_of = None;
+            return;
+        };
+        if self.changes_of.as_deref() == Some(s.id.as_str()) {
+            return;
+        }
+        let no_git = self.folder_of(s).is_some_and(|folder| without_git(&folder));
+        self.changes_of = Some(s.id.clone());
+        let alone = no_git && (self.state.pages.files_alone || !self.state.pages.files);
+        if alone != self.state.pages.files_alone {
+            self.state.show_files(ui, &self.ids, alone);
+            self.state.pages.files_alone = alone;
+        }
+    }
+
+    /// Keeps the tab's files on the chosen session; they are read again when its turn ends.
+    fn follow_files(&mut self, ui: &mut Ui) {
+        let chosen = self.state.selected_session().and_then(|s| {
+            let works = s.status.is_active() || self.state.runs.is_running(&s.id);
+            let same = self.files_tab.session() == Some(s.id.as_str());
+            let other = if same { None } else { Some((s.id.clone(), self.folder_of(s)?)) };
+            Some((works, other))
+        });
+        let some = chosen.is_some();
+        match chosen {
+            None => self.files_tab.leave(ui, self.ids.pages.files),
+            Some((works, Some((session, folder)))) => self.files_tab.open(ui, self.ids.pages.files, session, &folder, works),
+            Some((works, None)) => self.files_tab.went_on(ui, works),
+        }
+        // The count on the tab is of the changes read last, if they are this session's.
+        let own = some && self.diff_panel.beside_session() == self.state.selected_session_id.as_deref();
+        self.state.tell_changes(ui, &self.ids, some, self.diff_panel.changed().filter(|_| own));
     }
 
     /// What the app does when a run ends: say how, show a new session once it exists, and start the next
@@ -387,6 +452,7 @@ impl HearthApp {
         }
         // The turn may have changed files: an open diff panel on this session reads them again, once.
         self.diff_panel.run_ended(ui, session.as_deref());
+        self.files_tab.run_ended(ui, session.as_deref());
         if halted {
             self.state.refresh_queue_tray(ui, &mut self.ids);
             return;

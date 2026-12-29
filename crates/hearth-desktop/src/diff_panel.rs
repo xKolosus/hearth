@@ -53,6 +53,8 @@ pub enum DiffAction {
     SaveFilesWidth(f32),
     SendReview { prompt: String },
     CopyPath(PathBuf),
+    /// All files of this checkout, in place of its changes.
+    ShowFiles,
 }
 
 /// What the bar under the filter says about taking a file back.
@@ -107,6 +109,7 @@ struct Widgets {
     root: Id,
     content: Id,
     title: Id,
+    all_files: Id,
     large: Id,
     files_line: Id,
     turn_word: Id,
@@ -164,6 +167,8 @@ pub struct DiffPanel {
     beside: Option<Id>,
     /// The tab it went large from, and goes back to.
     from_tab: Option<Id>,
+    /// The tab shows all files in its place: no git runs for it until it is seen again.
+    resting: bool,
     /// When the last reading began, and how long it took.
     read_at: Option<Instant>,
     read_took: Duration,
@@ -196,6 +201,7 @@ impl DiffPanel {
             pickers: Pickers::new(palette),
             beside: None,
             from_tab: None,
+            resting: false,
             read_at: None,
             read_took: Duration::ZERO,
         }
@@ -254,6 +260,7 @@ impl DiffPanel {
 
     fn open_in(&mut self, ui: &mut Ui, target: DiffTarget, slot: Option<Id>) {
         self.ensure_widgets(ui);
+        self.resting = false;
         self.place(ui, slot);
         *self.selected_line.borrow_mut() = None;
         let request = self.view.open(target);
@@ -321,6 +328,35 @@ impl DiffPanel {
     /// The session shown in the tab.
     pub fn beside_session(&self) -> Option<&str> {
         self.beside.and(self.view.session())
+    }
+
+    /// What it was opened on.
+    pub fn target(&self) -> Option<&DiffTarget> {
+        self.view.target()
+    }
+
+    /// The file whose changes are shown, from the checkout's top.
+    pub fn chosen_path(&self) -> Option<PathBuf> {
+        self.view.chosen_path()
+    }
+
+    /// The button that shows all files, once it is there.
+    pub fn all_files(&self) -> Option<Id> {
+        self.widgets.as_ref().map(|w| w.all_files)
+    }
+
+    /// All files stand in the tab in its place. What it showed stays, and git is left alone.
+    pub fn rest(&mut self) {
+        if self.beside.is_some() && !self.resting {
+            self.resting = true;
+            self.worker.cancel();
+            self.read_at = None;
+        }
+    }
+
+    /// It is seen again; the window then has it read again.
+    pub fn wake(&mut self) {
+        self.resting = false;
     }
 
     /// How many files the shown session changed, once known.
@@ -501,7 +537,7 @@ impl DiffPanel {
             (w.root, w.close, w.show_all, w.file_list, w.patch_list, w.filter);
         let (review_field, send_review, copy_path, revert_file) =
             (w.review_field, w.send_review, w.copy_path, w.revert_file);
-        let large = w.large;
+        let (all_files, large) = (w.all_files, w.large);
         let (revert_act, revert_close) = (w.revert_act, w.revert_close);
         match self.pickers.handle(ui, &ev) {
             PickerOutcome::Changed(id) if Some(id) == filter => {
@@ -531,6 +567,7 @@ impl DiffPanel {
                     self.close(ui);
                 }
             }
+            UiEvent::Clicked(id) if id == all_files => self.pending_action = Some(DiffAction::ShowFiles),
             UiEvent::Clicked(id) if id == close => self.close(ui),
             UiEvent::Clicked(id) if id == show_all => {
                 if self.view.show_all() {
@@ -596,7 +633,7 @@ impl DiffPanel {
 
     /// Starts the job an action needs, if any, and redraws.
     fn start(&mut self, ui: &mut Ui, request: Option<Request>) {
-        if let Some(request) = request {
+        if let Some(request) = request.filter(|_| !self.resting) {
             self.worker.start_with(request, self.runner);
         }
         self.render(ui);
@@ -680,7 +717,7 @@ impl DiffPanel {
             // The notice says it in words; git's own lines about a picture say nothing more.
             Patch::Ready(view) if view.is_binary() => (Vec::new(), None),
             Patch::Ready(view) => (view.shown().to_vec(), view.cut_note()),
-            Patch::None | Patch::Loading | Patch::Failed(_) | Patch::Unchanged(_) => (Vec::new(), None),
+            Patch::None | Patch::Loading | Patch::Failed(_) | Patch::Unchanged(_) | Patch::Hidden => (Vec::new(), None),
         };
         let patch_notice = self.view.patch_notice();
         ui.set_text(w.patch_notice, patch_notice.as_deref().unwrap_or(""));
@@ -806,6 +843,8 @@ fn build(
         Style::new().w(Len::Fill(1.0)),
     );
     let small = Style::new().h(Len::Px(26.0)).pad(10.0, 0.0, 10.0, 0.0).radius(RADII.control);
+    let all_files = ui.button(header, ghost_btn("All files", f.sans_med, TEXT_UI, p.body, p), small.clone());
+    ui.set_name(all_files, "Show all files, not only the changed ones");
     let large = ui.button(header, ghost_btn("Larger", f.sans_med, TEXT_UI, p.body, p), small);
     let close = ui.button(
         header,
@@ -925,7 +964,7 @@ fn build(
     ui.set_visible(patch_notice, false);
     ui.set_visible(cut_bar, false);
     Widgets {
-        root, content, title, large, files_line, turn_word, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
+        root, content, title, all_files, large, files_line, turn_word, subtitle, close, filter_slot, filter: None, filter_labels: Vec::new(), notice, body, file_list, files_edge,
         patch_notice, patch_list, cut_bar, cut_text, show_all, review_hint, review_field, send_review, copy_path, revert_file,
         revert_bar, revert_text, revert_act, revert_close,
     }
