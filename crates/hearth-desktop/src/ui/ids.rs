@@ -459,6 +459,8 @@ pub struct RelayUiState {
     pub own_worktree: bool,
     /// Why a worktree can not be made for it, until it is tried again.
     pub worktree_refused: Option<String>,
+    /// It is being made now: its first message goes once it is there.
+    pub worktree_making: bool,
     /// The message of a new session that never began, while its page was not open any more: the next new page has it.
     pub unsent: Option<String>,
     /// Sessions that began in this window, as they stand in the list until their transcripts are found.

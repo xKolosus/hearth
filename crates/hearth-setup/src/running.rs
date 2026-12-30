@@ -277,6 +277,12 @@ fn image(pid: u32) -> Option<PathBuf> {
     Handle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.image()
 }
 
+/// The folder of the background service that runs now, whichever Hearth's it is.
+pub fn serve_folder(paths: &HearthPaths) -> Option<PathBuf> {
+    let pid = Endpoint::read(paths)?.pid;
+    image(pid).filter(|i| program_name(i).starts_with("hearth"))?.parent().map(Path::to_path_buf)
+}
+
 fn runs_from(pid: u32, folder: &Path) -> bool {
     hearth_core::os::is_pid_alive(pid) && image(pid).is_some_and(|i| is_in(&i, folder))
 }

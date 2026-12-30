@@ -66,10 +66,31 @@ impl ElsewhereRow {
 }
 
 impl RelayUiState {
+    /// Takes what was sent for a new session out of the message box, or out of what waits for the new-session page.
+    /// Words that changed since stay. True when that page is open and nothing new is written on it.
+    pub(crate) fn sent_from_new_page(&mut self, ui: &mut Ui, ids: &mut Ids, sent: &super::composer::Draft) -> bool {
+        let is_it = |text: &str, files: &[PathBuf]| text.trim() == sent.text && files == sent.files;
+        if self.selected_session_id.is_some() {
+            if self.drafts.get(&None).is_some_and(|d| is_it(&d.text, &d.files)) {
+                self.drafts.remove(&None);
+            }
+            return false;
+        }
+        if !is_it(ui.field_text(ids.composer), &self.pending_attachments) {
+            return false;
+        }
+        ui.set_field_text(ids.composer, "");
+        self.clear_attachments(ui, ids);
+        self.view == ViewMode::Focus && self.other_talk().is_none()
+    }
+
     /// What the line says of a new session's worktree, and whether that is a refusal.
     fn worktree_note(&self) -> Option<(String, bool)> {
         if self.selected_session().is_some() {
             return None;
+        }
+        if self.worktree_making {
+            return Some(("Making its own copy. Your message goes as soon as it is there.".into(), false));
         }
         let made = || format!("It gets its own copy of {}, from its last commit, when you send.", self.active_repo_for_new_session().0);
         self.worktree_refused.clone().map(|why| (why, true)).or_else(|| self.in_own_worktree().then(|| (made(), false)))

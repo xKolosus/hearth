@@ -162,6 +162,8 @@ pub(crate) struct HearthApp {
     pub(crate) worktrees_panel: WorktreesPanel,
     /// Background cleanup for the active session's worktree (`handle_clean_worktree`).
     pub(crate) worktree_clean_rx: Option<Receiver<(String, Result<hearth_core::git::SessionWorktree, String>)>>,
+    /// New sessions whose worktrees are being made (`make_places`).
+    pub(crate) making: Option<super::controller::workspace_ops::Making>,
     /// What the turns under way change, and work on its way into a main branch.
     pub(crate) turn_watch: turns::TurnWatch,
     /// The runs in programs of their own that this window knows.
@@ -334,6 +336,7 @@ impl HearthApp {
             changes_of: None,
             worktrees_panel,
             worktree_clean_rx: None,
+            making: None,
             turn_watch: Default::default(),
             held_known: Default::default(),
             palette,
@@ -498,7 +501,7 @@ impl HearthApp {
 
     pub(crate) fn sync_thumb_timer(&mut self, ctx: &Ctx) {
         // The diff panel's git answer is polled on this quick timer only while one is awaited.
-        let need = self.icon_rx.is_some() || self.state.sidebar_waits() || self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.files_tab.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.turn_watch.waiting > 0
+        let need = self.icon_rx.is_some() || self.state.sidebar_waits() || self.state.has_pending_async() || self.picker_rx.is_some() || self.older_rx.is_some() || self.folder_rx.is_some() || !self.paste_rx.is_empty() || self.diff_panel.is_waiting() || self.files_tab.is_waiting() || self.worktrees_panel.is_waiting() || self.worktree_clean_rx.is_some() || self.making.is_some() || self.turn_watch.waiting > 0
             // Hidden or minimised, it goes on with the first slow tick after the window is back.
             || (self.state.strip_moves() && crate::picker::is_on_screen(ctx.hwnd() as isize));
         if need && !self.thumb_timer_active {
@@ -2150,10 +2153,26 @@ mod tests {
         let shown = |ui: &Ui| ui.nodes.iter().filter(|n| n.text().contains("own copy of tide")).map(|n| ui.nodes[n.parent.unwrap()].visible).collect::<Vec<_>>();
         assert_eq!(shown(&ui), [true], "the message card says what it will be");
         assert!(!tmp.paths.hearth_state_dir.join("worktrees").exists());
+        // It is made off the window's thread; until it is there the message stays in the box, and is not sent twice.
+        let made = |ui: &mut Ui, app: &mut HearthApp| {
+            assert!(app.making.is_some() && app.state.worktree_making);
+            assert!(!ui.field_text(app.ids.composer).is_empty());
+            app.handle_new_session(ui, Provider::Anthropic);
+            assert!(app.state.toast.as_deref().unwrap().contains("still being made"));
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Some((mut ready, here)) = app.made_sessions(ui) {
+                    assert!(here || ready.is_empty());
+                    return ready.pop();
+                }
+                assert!(std::time::Instant::now() < until, "never made");
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
         let mut send = |app: &mut HearthApp, text: &str| {
             app.state.draft_folder = Some(project.clone());
             ui.set_field_text(app.ids.composer, text);
-            app.new_session_request(&mut ui, Provider::Anthropic)
+            app.new_session_request(&mut ui, Provider::Anthropic).or_else(|| made(&mut ui, app))
         };
         let first = send(&mut app, "Fix the tide").unwrap();
         let its = first.cwd.unwrap();
@@ -2165,6 +2184,7 @@ mod tests {
         assert_eq!(send(&mut app, "Next").unwrap().cwd.as_ref(), Some(&project));
         app.state.own_worktree = true;
         let second = send(&mut app, "Fix the tide").unwrap().cwd.unwrap();
+        assert_eq!(app.state.drafts.len(), 0);
         assert!(second.ends_with("fix-the-tide-2"), "the same words get a folder of their own: {}", second.display());
 
         // One that can not be made: nothing starts, and what was written stays.
@@ -2174,9 +2194,47 @@ mod tests {
         app.state.own_worktree = true;
         ui.set_field_text(app.ids.composer, "Try");
         assert!(app.new_session_request(&mut ui, Provider::Anthropic).is_none());
+        assert!(made(&mut ui, &mut app).is_none());
         assert!(app.state.toast.as_deref().unwrap().starts_with("Not sent"), "{:?}", app.state.toast);
         assert_eq!(ui.field_text(app.ids.composer), "Try");
         assert!(app.state.own_worktree);
+    }
+
+    #[test]
+    fn a_worktree_that_is_ready_takes_no_page_and_no_words_from_the_person() {
+        let tmp = TempStateDir::new("worktree-later");
+        let (mut ui, mut app) = test_app(&tmp, crate::ui::tests_fixtures::multi_repo_snapshot(), 1400.0, 860.0);
+        let open = app.state.selected_session_id.clone().unwrap();
+        let project = git_project(&tmp, "tide");
+        let begin = |ui: &mut Ui, app: &mut HearthApp, text: &str| {
+            app.state.open_new_page();
+            app.state.keep_drafts(ui, &mut app.ids);
+            app.state.draft_folder = Some(project.clone());
+            app.state.own_worktree = true;
+            ui.set_field_text(app.ids.composer, text);
+            assert!(app.new_session_request(ui, Provider::Anthropic).is_none());
+        };
+        let wait = |ui: &mut Ui, app: &mut HearthApp| {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if let Some((ready, here)) = app.made_sessions(ui) {
+                    return (ready.len(), here);
+                }
+                assert!(std::time::Instant::now() < until, "never made");
+                thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        // Another session was opened meanwhile: that one stays, and the words are not kept a second time.
+        begin(&mut ui, &mut app, "First");
+        app.state.select_session(&mut ui, &mut app.ids, open.clone());
+        app.state.keep_drafts(&mut ui, &mut app.ids);
+        assert_eq!(wait(&mut ui, &mut app), (1, false));
+        assert_eq!((app.state.selected_session_id.as_ref(), app.state.drafts.get(&None)), (Some(&open), None));
+        // Something else is being written by now: it stays in the box.
+        begin(&mut ui, &mut app, "Second");
+        ui.set_field_text(app.ids.composer, "Another thought");
+        assert_eq!(wait(&mut ui, &mut app), (1, false));
+        assert_eq!(ui.field_text(app.ids.composer), "Another thought");
     }
 
     #[test]

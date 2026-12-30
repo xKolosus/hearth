@@ -13,6 +13,7 @@
 mod agents;
 mod app;
 mod draw;
+mod elsewhere;
 mod flow;
 #[cfg(test)]
 mod hyperpane_pin;

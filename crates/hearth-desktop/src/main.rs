@@ -396,6 +396,7 @@ impl HearthApp {
             self.files_tab.poll(ui);
             self.poll_worktrees(ui);
             self.drain_worktree_clean(ui);
+            self.drain_making(ui);
             self.drain_turns(ui);
             self.state.tick_live_dots(ui, &self.ids);
             if self.fast_tick_counter.is_multiple_of(7) {
@@ -469,6 +470,7 @@ impl HearthApp {
         }
         self.poll_worktrees(ui);
         self.drain_worktree_clean(ui);
+        self.drain_making(ui);
         self.drain_turns(ui);
         self.expire_notice(ui);
         // Idle-friendly PR checks: poll whenever a batch is busy, otherwise tick once every 15 s.

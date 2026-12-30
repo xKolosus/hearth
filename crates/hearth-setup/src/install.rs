@@ -184,6 +184,7 @@ fn finish(place: &Place, wanted: &Wanted, progress: &Progress, mut stopped: Stop
         (progress.tell)(Step::Tools, 0.97);
         notes.extend(add_tools(place, &wanted.folder));
     }
+    notes.extend(crate::elsewhere::notes(place, &wanted.folder));
     notes
 }
 

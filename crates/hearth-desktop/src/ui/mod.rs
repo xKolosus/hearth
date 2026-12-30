@@ -594,6 +594,7 @@ fn build_with_config_inner(
         draft_folder: None,
         own_worktree: false,
         worktree_refused: None,
+        worktree_making: false,
         unsent: None,
         begun: Vec::new(),
         places: HashMap::new(),

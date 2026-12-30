@@ -26,6 +26,8 @@ use std::time::Instant;
 thread_local! {
     /// What came of opening a terminal that had to wait for a program to leave the conversation first.
     static TERMINAL: RefCell<Option<mpsc::Receiver<String>>> = const { RefCell::new(None) };
+    /// The session that is being ended in another app, and what came of it.
+    static ENDING: RefCell<Option<(String, mpsc::Receiver<Result<(), String>>)>> = const { RefCell::new(None) };
 }
 
 /// Opens the session's own program in a terminal; what to tell the person.
@@ -38,6 +40,11 @@ fn open_terminal(session: &SessionRecord) -> String {
 
 impl HearthApp {
     pub(crate) fn start_background_run(&mut self, ui: &mut Ui, req: RunRequest) {
+        self.start_run(ui, req, false);
+    }
+
+    /// [`Self::start_background_run`]; one that is `aside` leaves what is open as it is.
+    pub(super) fn start_run(&mut self, ui: &mut Ui, req: RunRequest, aside: bool) {
         if self.state.runs.admit(req.session_id.as_deref()) == Admission::Queue {
             // Never reject or drop follow-ups: the session is running, so this waits behind it.
             let repo_label = req.repo.clone();
@@ -92,12 +99,12 @@ impl HearthApp {
         let writing = req.tag.as_deref() == Some("hearth-queue") && !ui.field_text(self.ids.composer).trim().is_empty();
         let page = self.state.runs.page.clone();
         let key = self.state.runs.start(run, rx);
-        if writing {
+        if writing || aside {
             self.state.runs.page = page;
         }
         // A new session's choice is saved once the CLI names the session (see drain_background).
         self.run_choices.hold_for_new_session(key, RunChoice::of_request(&req));
-        if self.state.view != ViewMode::Focus {
+        if self.state.view != ViewMode::Focus && !aside {
             self.state.switch_view(ui, &mut self.ids, ViewMode::Focus);
         } else {
             self.refresh_run_views(ui);
@@ -175,14 +182,40 @@ impl HearthApp {
 
     /// "Continue here": ends the session's process in the other app, then the composer sends to it as to any session.
     pub(crate) fn continue_here(&mut self, ui: &mut Ui, sid: &str) {
-        let ended = hearth_core::claude::live::end_elsewhere(&self.base_paths.claude_sessions_dir(), sid);
+        // Its process may take seconds to end, and the window must not stand still.
+        let started = ENDING.with_borrow_mut(|ending| {
+            if ending.is_some() {
+                return false;
+            }
+            let (tx, rx) = mpsc::channel();
+            let (dir, id) = (self.base_paths.claude_sessions_dir(), sid.to_string());
+            thread::spawn(move || drop(tx.send(hearth_core::claude::live::end_elsewhere(&dir, &id))));
+            *ending = Some((sid.to_string(), rx));
+            true
+        });
+        self.state.toast = Some(if started { "Ending it in the other app\u{2026}" } else { "Another session is still being ended. Try again in a moment." }.into());
+        self.state.refresh_banner(ui, &self.ids);
+    }
+
+    fn drain_ending(&mut self, ui: &mut Ui) {
+        let ended = ENDING.with_borrow_mut(|ending| {
+            let answer = match ending.as_ref()?.1.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err("It could not be ended there. Close it in the other app.".to_string()),
+                Ok(answer) => answer,
+            };
+            ending.take().map(|(sid, _)| (sid, answer))
+        });
+        let Some((sid, ended)) = ended else { return };
         self.state.toast = Some(match &ended {
             Ok(()) => "This session now runs from Hearth. If you write to it in the other app again, close it there first.".into(),
             Err(e) => e.clone(),
         });
         if ended.is_ok() {
-            self.state.ended_elsewhere(ui, &self.ids, sid);
-            ui.focus(Some(self.ids.composer), false);
+            self.state.ended_elsewhere(ui, &self.ids, &sid);
+            if self.state.selected_session_id.as_deref() == Some(sid.as_str()) {
+                ui.focus(Some(self.ids.composer), false);
+            }
         }
         self.state.refresh_banner(ui, &self.ids);
     }
@@ -906,6 +939,7 @@ impl HearthApp {
     pub(crate) fn drain_picker(&mut self, ui: &mut Ui) {
         self.drain_folder(ui);
         self.drain_terminal(ui);
+        self.drain_ending(ui);
         let mut received = None;
         if let Some(rx) = &self.picker_rx {
             if let Ok(paths) = rx.try_recv() {
@@ -1072,7 +1106,7 @@ impl HearthApp {
 
     pub(crate) fn handle_new_session(&mut self, ui: &mut Ui, provider: Provider) {
         // The message box is out of sight, and may hold what was written for another session.
-        if self.state.other_talk().is_some() {
+        if self.state.other_talk().is_some() || self.is_making(ui) {
             return;
         }
         if let Some(req) = self.new_session_request(ui, provider) {
@@ -1080,7 +1114,8 @@ impl HearthApp {
         }
     }
 
-    /// What Send on a new session starts, taken out of its form. `None` when something is missing; the form says what.
+    /// What Send on a new session starts, taken out of its form. `None` when something is missing, and the form says
+    /// what, or when its worktree is made first.
     pub(crate) fn new_session_request(&mut self, ui: &mut Ui, provider: Provider) -> Option<RunRequest> {
         self.state.draft_provider = provider;
         self.state.sync_draft_provider_ui(ui, &self.ids);
@@ -1102,13 +1137,9 @@ impl HearthApp {
         }
         let prompt = format_prompt_with_attachments(&raw_prompt, &attachments);
         let own = self.state.in_own_worktree();
-        let (repo, cwd) = self.place_for_new(ui, provider, &raw_prompt)?;
+        let (repo, cwd) = self.state.active_repo_for_new_session();
         let (choice, skip_permissions) = self.run_settings(provider, None);
-        // Its own page, whatever session was open.
-        self.state.open_new_page();
-        ui.set_field_text(self.ids.composer, "");
-        self.state.clear_attachments(ui, &mut self.ids);
-        Some(RunRequest {
+        let request = RunRequest {
             provider,
             session_id: None,
             repo,
@@ -1120,7 +1151,16 @@ impl HearthApp {
             prompt,
             skip_permissions,
             handoff_from: None,
-        })
+        };
+        if let Some(root) = self.wants_worktree_of() {
+            self.make_places(ui, vec![request], root);
+            return None;
+        }
+        // Its own page, whatever session was open.
+        self.state.open_new_page();
+        ui.set_field_text(self.ids.composer, "");
+        self.state.clear_attachments(ui, &mut self.ids);
+        Some(request)
     }
 
     pub(crate) fn handle_open_terminal(&mut self, ui: &mut Ui) {
