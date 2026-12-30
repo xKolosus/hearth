@@ -548,6 +548,54 @@ fn rich_node(ui: &mut Ui, parent: Id, spans: &[Span], links: Vec<Link>, look: Lo
     (id, h)
 }
 
+/// Pre-measured syntax-highlighted code block ready to mount with selectable text (used by the file preview modal).
+pub(super) struct HighlightedCode {
+    rich: Rc<RichText>,
+    text: String,
+    width: f32,
+    height: f32,
+}
+
+impl HighlightedCode {
+    pub(super) fn prepare(
+        spans: &[crate::syntax::HighlightSpan],
+        size: f32,
+        p: &Palette,
+        f: &Fonts,
+        width: f32,
+        below: f32,
+        at_least: f32,
+    ) -> Self {
+        let spans: Vec<Span> = spans
+            .iter()
+            .map(|s| Span { text: s.text.clone(), marks: Marks { token: Some(s.kind), ..Marks::default() } })
+            .collect();
+        let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, size, p.ink) };
+        let rich = RichText::kept(&spans, look, width * zoom());
+        let height = ((rich.height() / zoom()).ceil() + below).max(at_least);
+        let text = plain(&spans);
+        HighlightedCode { rich, text, width, height }
+    }
+
+    pub(super) fn height(&self) -> f32 {
+        self.height
+    }
+
+    pub(super) fn mount(self, ui: &mut Ui, parent: Id) -> Id {
+        let shown = Rc::clone(&self.rich);
+        let id = ui.custom(
+            parent,
+            Rc::new(move |c: &mut dyn Canvas, r: Rect| shown.paint(c, r.x, r.y, r.w, ColumnAlign::Start)),
+            Style::new().w(Len::Fill(1.0)).h(Len::Px(self.height)),
+        );
+        ui.set_name(id, &self.text);
+        let at = Rect::new(0.0, 0.0, self.width * zoom(), self.rich.height());
+        let part = Part { rich: self.rich, at, align: ColumnAlign::Start, from: 0, len: self.text.len(), offsets: Default::default() };
+        ui.set_selectable_text(id, Rc::new(Selectable { text: self.text, parts: vec![part], links: Vec::new() }));
+        id
+    }
+}
+
 /// The text of a code block in its language's colours; returns its height, or `None` when `lang` has none.
 pub(super) fn code(ui: &mut Ui, parent: Id, lang: &str, code: &str, p: &Palette, f: &Fonts, width: f32) -> Option<f32> {
     let spans = crate::syntax::highlight_block(lang, code)?;

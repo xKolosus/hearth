@@ -71,6 +71,34 @@ pub fn detect_language(path: &Path) -> SyntaxLang {
 
 /// Longer code blocks are shown in one colour: a pasted file is not worth the time on every redraw.
 const BLOCK_MAX: usize = 24 * 1024;
+/// File preview modal reads at most 128 KB and caches the shaped layout, so larger source files stay highlighted.
+const PREVIEW_MAX: usize = 128 * 1024;
+
+/// Highlights a whole source/data file for the in-app file preview modal by its path extension.
+/// Uses C tree-sitter for Rust/TS/TSX/JS/Java in a single pass and the lexical fallback for other code/data
+/// formats (TOML, JSON, Python, SQL, PowerShell, etc.). Returns `None` for prose, logs, CSS/HTML/XML, or >128 KB.
+pub fn highlight_preview(path: &Path, code: &str) -> Option<Vec<HighlightSpan>> {
+    if code.is_empty() || code.len() > PREVIEW_MAX {
+        return None;
+    }
+    let lang = detect_language(path);
+    if lang != SyntaxLang::Fallback {
+        return Some(highlight_line(lang, code));
+    }
+    let ext = path.extension().and_then(|e| e.to_str())?.to_ascii_lowercase();
+    match ext.as_str() {
+        "" | "text" | "txt" | "plain" | "plaintext" | "console" | "output" | "log" | "diff" | "patch" | "md"
+        | "markdown" | "rst" | "css" | "scss" | "html" | "htm" | "xml" | "svg" | "mermaid" => return None,
+        _ => {}
+    }
+    let mut spans = Vec::new();
+    for line in code.split_inclusive('\n') {
+        for s in highlight_line(SyntaxLang::Fallback, line) {
+            push_span(&mut spans, &s.text, s.kind);
+        }
+    }
+    Some(spans)
+}
 
 /// Highlights a whole code block by the name after its fence; `None` for what is no code (output, prose, no name) and
 /// for what the fallback would colour wrongly (`#` begins a colour in CSS, a title in Markdown).

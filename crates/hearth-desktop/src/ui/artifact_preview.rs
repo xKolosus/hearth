@@ -836,7 +836,7 @@ fn add_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewS
             code_batch.push(c.as_str());
             continue;
         }
-        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f, None);
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, state.path.as_deref(), wrap_w, p, f, None);
         match line {
             PreviewLine::Heading { level, text } => {
                 let (size, h) = match level {
@@ -894,7 +894,7 @@ fn add_lines(ui: &mut Ui, ids: &ArtifactPreviewIds, state: &mut ArtifactPreviewS
         }
     }
     if let Some((row_top, content_h)) =
-        flush_code_batch(ui, ids.body_scroll, &mut code_batch, wrap_w, p, f, state.focus_row())
+        flush_code_batch(ui, ids.body_scroll, &mut code_batch, state.path.as_deref(), wrap_w, p, f, state.focus_row())
     {
         scroll_row_into_view(ui, ids.body_scroll, row_top, content_h);
     }
@@ -938,13 +938,15 @@ fn scroll_row_into_view(ui: &mut Ui, list: Id, row_top: f32, content_h: f32) {
     set_list_scroll(ui, list, row_scroll(row_top, view_h, content_h) * scale);
 }
 
-/// Code rows as one card. With `focus` = (row, mark), the card is cut into the rows before, the row and the rows
+/// Code rows as one card, syntax-highlighted with tree-sitter when `path` is a code/data file.
+/// With `focus` = (row, mark), the card is cut into the rows before, the row and the rows
 /// after, so the row can get its own full-width `surface_alt` background when `mark` is set. Returns the row's
 /// distance from the top of the content and the content's height, in logical pixels.
 fn flush_code_batch(
     ui: &mut Ui,
     parent: Id,
     batch: &mut Vec<&str>,
+    path: Option<&Path>,
     wrap_w: f32,
     p: &Palette,
     f: &Fonts,
@@ -955,12 +957,29 @@ fn flush_code_batch(
     }
     if let Some((row, mark)) = focus.filter(|&(row, _)| row < batch.len()) {
         let rows = std::mem::take(batch);
-        return Some(code_card_at(ui, parent, &rows, row, mark, wrap_w, p, f));
+        return Some(code_card_at(ui, parent, &rows, path, row, mark, wrap_w, p, f));
     }
     let joined = batch.join("\n");
     batch.clear();
+    let text_w = (wrap_w - 26.0).max(60.0);
+    if let Some(spans) = path.and_then(|file| crate::syntax::highlight_preview(file, &joined)) {
+        let block = super::rich_text::HighlightedCode::prepare(&spans, TEXT_SECONDARY, p, f, text_w, 4.0, 18.0);
+        let ph = block.height();
+        let card = ui.column(
+            parent,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(ph + 20.0))
+                .pad(13.0, 10.0, 13.0, 10.0)
+                .radius(RADII.card)
+                .fill(p.code_bg)
+                .border(1.0, p.line),
+        );
+        block.mount(ui, card);
+        return None;
+    }
     let para = Paragraph::new(&joined, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
-    let ph = (para_height(&para, (wrap_w - 26.0).max(60.0)).ceil() + 4.0).max(18.0);
+    let ph = (para_height(&para, text_w).ceil() + 4.0).max(18.0);
     let card = ui.column(
         parent,
         Style::new()
@@ -975,11 +994,37 @@ fn flush_code_batch(
     None
 }
 
+/// Splits whole-file syntax spans at 0-based `row` into `[before, row, after]`, dropping the boundary newlines so
+/// multi-line comments and strings keep accurate colors across the highlighted focus band.
+fn split_spans_at_row(spans: Vec<crate::syntax::HighlightSpan>, row: usize) -> [Vec<crate::syntax::HighlightSpan>; 3] {
+    let mut out: [Vec<crate::syntax::HighlightSpan>; 3] = Default::default();
+    let mut line_idx = 0usize;
+    let bucket = |line: usize| if line < row { 0 } else if line == row { 1 } else { 2 };
+    for span in spans {
+        let mut parts = span.text.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            if !part.is_empty() {
+                out[bucket(line_idx)].push(crate::syntax::HighlightSpan { text: part.to_string(), kind: span.kind });
+            }
+            if parts.peek().is_some() {
+                let b_now = bucket(line_idx);
+                let b_next = bucket(line_idx + 1);
+                if b_now == b_next {
+                    out[b_now].push(crate::syntax::HighlightSpan { text: "\n".into(), kind: span.kind });
+                }
+                line_idx += 1;
+            }
+        }
+    }
+    out
+}
+
 /// The code card cut at `row`; see [`flush_code_batch`]. Returns the row's top and the content's height.
 fn code_card_at(
     ui: &mut Ui,
     parent: Id,
     rows: &[&str],
+    path: Option<&Path>,
     row: usize,
     mark: bool,
     wrap_w: f32,
@@ -990,6 +1035,43 @@ fn code_card_at(
     const BORDER: f32 = 1.0;
     let segs = [&rows[..row], &rows[row..=row], &rows[row + 1..]];
     let text_w = (wrap_w - 26.0).max(60.0);
+    let full = rows.join("\n");
+    if let Some(spans) = path.and_then(|file| crate::syntax::highlight_preview(file, &full)) {
+        let seg_spans = split_spans_at_row(spans, row);
+        let prepared: Vec<Option<super::rich_text::HighlightedCode>> = segs
+            .iter()
+            .zip(seg_spans.iter())
+            .map(|(s, sp)| {
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(super::rich_text::HighlightedCode::prepare(sp, TEXT_SECONDARY, p, f, text_w, 0.0, 18.0))
+                }
+            })
+            .collect();
+        let heights: Vec<f32> = prepared.iter().map(|b| b.as_ref().map_or(0.0, |b| b.height())).collect();
+        let total: f32 = heights.iter().sum();
+        let card = ui.column(
+            parent,
+            Style::new()
+                .w(Len::Fill(1.0))
+                .h(Len::Px(total + PAD_Y * 2.0 + 4.0))
+                .pad(0.0, PAD_Y, 0.0, PAD_Y)
+                .radius(RADII.card)
+                .fill(p.code_bg)
+                .border(BORDER, p.line),
+        );
+        for (i, block) in prepared.into_iter().enumerate() {
+            let Some(block) = block else { continue };
+            let mut style = Style::new().w(Len::Fill(1.0)).h(Len::Px(block.height())).pad(13.0, 0.0, 13.0, 0.0);
+            if i == 1 && mark {
+                style = style.fill(p.surface_alt);
+            }
+            let band = ui.column(card, style);
+            block.mount(ui, band);
+        }
+        return (BORDER + PAD_Y + heights[0], total + PAD_Y * 2.0 + BORDER * 2.0 + 4.0);
+    }
     let heights: Vec<f32> = segs
         .iter()
         .map(|s| {
@@ -1269,5 +1351,51 @@ mod tests {
         assert_eq!(row_scroll(50.0, 300.0, 5000.0), 0.0);
         assert_eq!(row_scroll(4950.0, 300.0, 5000.0), 4700.0);
         assert_eq!(row_scroll(1000.0, 0.0, 5000.0), 1000.0, "the view's height is not known yet");
+    }
+
+    #[test]
+    fn rust_file_preview_uses_tree_sitter_highlighting_with_and_without_line_focus() {
+        let dir = temp_dir("syntax_rust");
+        let file = dir.join("sample.rs");
+        let src = "/* multi\nline comment */\npub fn hello(name: &str) -> String {\n    format!(\"hi {name}\")\n}\n";
+        fs::write(&file, src).unwrap();
+
+        let spans = crate::syntax::highlight_preview(&file, src).expect("rust preview highlighted");
+        assert!(spans.iter().any(|s| s.kind == crate::syntax::TokenKind::Keyword && s.text == "pub"));
+        assert!(spans.iter().any(|s| s.kind == crate::syntax::TokenKind::Comment));
+        assert!(spans.iter().any(|s| s.kind == crate::syntax::TokenKind::String));
+        assert!(crate::syntax::highlight_preview(Path::new("notes.txt"), "let x = 1;").is_none());
+        assert!(crate::syntax::highlight_preview(Path::new("page.html"), "<div>hi</div>").is_none());
+
+        // Splitting across row 1 preserves comment highlighting on the second line of a multi-line block comment.
+        let split = split_spans_at_row(spans, 1);
+        assert_eq!(split[0].iter().map(|s| s.text.as_str()).collect::<String>(), "/* multi");
+        assert_eq!(split[1].iter().map(|s| s.text.as_str()).collect::<String>(), "line comment */");
+        assert!(split[1].iter().all(|s| s.kind == crate::syntax::TokenKind::Comment));
+        assert!(split[2].iter().map(|s| s.text.as_str()).collect::<String>().starts_with("pub fn hello"));
+
+        // Mount both whole-file preview and focused-line preview via `refresh_artifact_preview_modal`.
+        let (p, f) = (DARK, fonts());
+        let mut ui = Ui::new(theme_for(&p));
+        ui.size = (1280.0, 820.0);
+        let root = ui.root;
+        let ids = build_artifact_preview_modal(&mut ui, root, &p, &f);
+        let mut st = ArtifactPreviewState::default();
+        st.open_path(&file);
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut st, &p, &f);
+        let card = ui.nodes[ids.body_scroll].children[0];
+        let body = ui.nodes[card].children[0];
+        assert!(matches!(ui.nodes[body].kind, Kind::Paint(_)), "syntax-highlighted rich text node");
+
+        st.line = Some(3);
+        refresh_artifact_preview_modal(&mut ui, &ids, &mut st, &p, &f);
+        let card = ui.nodes[ids.body_scroll].children[0];
+        assert_eq!(ui.nodes[card].children.len(), 3, "before, focused row, after");
+        for &band in &ui.nodes[card].children {
+            let child = ui.nodes[band].children[0];
+            assert!(matches!(ui.nodes[child].kind, Kind::Paint(_)));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
