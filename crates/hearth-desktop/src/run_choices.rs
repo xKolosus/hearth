@@ -17,20 +17,24 @@ pub enum PickerTarget {
 }
 
 impl PickerTarget {
-    /// The selected session, or else a new session of `provider_without_session` (the composer's provider).
-    pub fn for_composer(selected: Option<&SessionRecord>, provider_without_session: Provider) -> PickerTarget {
+    /// The selected session, or else a new session of `composer_provider` (also used when switching providers
+    /// mid-session so pending edits do not overwrite the current session's saved choice before Send).
+    pub fn for_composer(selected: Option<&SessionRecord>, composer_provider: Provider) -> PickerTarget {
         match selected {
-            Some(s) => PickerTarget::Session { provider: s.provider, session_id: s.id.clone() },
-            None => PickerTarget::NewSession(provider_without_session),
+            Some(s) if s.provider == composer_provider => PickerTarget::Session { provider: s.provider, session_id: s.id.clone() },
+            _ => PickerTarget::NewSession(composer_provider),
         }
     }
 
     /// Whether this is the target [`PickerTarget::for_composer`] would give, without building one (it runs after
     /// every frame, so it must not allocate).
-    pub fn is_for_composer(&self, selected: Option<&SessionRecord>, provider_without_session: Provider) -> bool {
+    pub fn is_for_composer(&self, selected: Option<&SessionRecord>, composer_provider: Provider) -> bool {
         match (self, selected) {
-            (PickerTarget::Session { provider, session_id }, Some(s)) => *provider == s.provider && *session_id == s.id,
-            (PickerTarget::NewSession(provider), None) => *provider == provider_without_session,
+            (PickerTarget::Session { provider, session_id }, Some(s)) => {
+                *provider == s.provider && *provider == composer_provider && *session_id == s.id
+            }
+            (PickerTarget::NewSession(provider), None) => *provider == composer_provider,
+            (PickerTarget::NewSession(provider), Some(s)) => s.provider != composer_provider && *provider == composer_provider,
             _ => false,
         }
     }

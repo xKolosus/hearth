@@ -222,6 +222,40 @@ fn an_error_that_says_what_to_do_is_not_repeated_by_hearth() {
 }
 
 #[test]
+fn openrouter_402_affordable_tokens_parser_and_retry_cap() {
+    let body = r#"{"error":{"message":"This request requires more credits, or fewer max_tokens. You requested up to 131072 tokens, but can only afford 8367. To increase, visit https://openrouter.ai/settings/credits"}}"#;
+    assert_eq!(affordable_tokens(body), Some(8367));
+    // Default 8192 already fits under 8367, so no retry cap is needed.
+    assert_eq!(retry_max_tokens(body, 8_192), None);
+    // When balance can afford fewer than the attempted 8192 (e.g. 2000), cap with a 64-token safety margin.
+    let small = r#"{"error":{"message":"You requested up to 8192 tokens, but can only afford 2000."}}"#;
+    assert_eq!(retry_max_tokens(small, 8_192), Some(1936));
+    // When balance is effectively empty (< 256), do not retry.
+    let empty = r#"{"error":{"message":"You requested up to 8192 tokens, but can only afford 42."}}"#;
+    assert_eq!(retry_max_tokens(empty, 8_192), None);
+}
+
+#[test]
+fn api_session_continues_in_same_jsonl_when_switched_to_another_api_provider() {
+    let tmp = TempDir::new().unwrap();
+    let state = tmp.path().join("hearth");
+    let t1 = Utc::now();
+    let sid = "openrouter-switch-1";
+    let p1 = append_native_turn(&state, Provider::OpenRouter, sid, "general", None, "deepseek/v4", "hola", "Hola!", TokenUsage::default(), t1).unwrap();
+    let p2 = append_native_turn(&state, Provider::Groq, sid, "general", None, "llama-3.3", "2+2?", "4", TokenUsage::default(), t1 + chrono::Duration::seconds(5)).unwrap();
+    assert_eq!(p1, p2, "switched API turn appends to the original JSONL");
+
+    let hist = read_native_history(&p1);
+    assert_eq!(hist.len(), 4);
+    assert_eq!((hist[1].provider, hist[1].model.as_deref()), (Some(Provider::OpenRouter), Some("deepseek/v4")));
+    assert_eq!((hist[3].provider, hist[3].model.as_deref()), (Some(Provider::Groq), Some("llama-3.3")));
+
+    let scanned = scan_hearth_native_sessions(&state, &[], t1 + chrono::Duration::seconds(10));
+    assert_eq!(scanned.len(), 1, "one unified session, never duplicated");
+    assert_eq!((scanned[0].provider, scanned[0].model.as_str()), (Provider::Groq, "llama-3.3"));
+}
+
+#[test]
 fn what_was_asked_and_the_part_that_came_are_kept_when_the_provider_stops() {
     let tmp = TempDir::new().unwrap();
     let paths = HearthPaths {

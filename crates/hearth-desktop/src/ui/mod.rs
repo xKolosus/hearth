@@ -592,6 +592,8 @@ fn build_with_config_inner(
         other: Default::default(),
         draft_provider: Provider::Google,
         draft_folder: None,
+        pending_switch: None,
+        thread_links: HashMap::new(),
         own_worktree: false,
         worktree_refused: None,
         worktree_making: false,

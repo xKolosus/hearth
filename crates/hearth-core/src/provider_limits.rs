@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const OPENROUTER_KEY_URL: &str = "https://openrouter.ai/api/v1/key";
+const OPENROUTER_CREDITS_URL: &str = "https://openrouter.ai/api/v1/credits";
 const VERCEL_URL: &str = "https://ai-gateway.vercel.sh/v1/credits";
 const NAN_URL: &str = "https://api.nan.builders/v1/usage";
 const OPENCODE_GO_URL: &str = "https://opencode.ai/inference/go/v1/usage";
@@ -141,10 +142,24 @@ fn unless_absent<T>(said: Result<T, String>) -> Option<Result<T, String>> {
 /// Asks the API-key providers that answer for themselves. One that cannot be reached keeps its last reading.
 fn refresh_keyed(paths: &HearthPaths, cfg: &HearthConfig) {
     let keys = cfg.effective_keys_dir();
+    if cfg.provider(Provider::OpenRouter).enabled {
+        if let Ok(key) = load_provider_key(Provider::OpenRouter, keys.as_deref()) {
+            let (buckets, note) = match ask(OPENROUTER_KEY_URL, &key) {
+                Ok(Some(v)) => {
+                    let credits = ask(OPENROUTER_CREDITS_URL, &key).ok().flatten();
+                    (openrouter_with_credits(&v, credits.as_ref()), Some(openrouter_spend_with_credits(&v, credits.as_ref())))
+                }
+                Ok(None) => (Vec::new(), Some("The key was refused".to_string())),
+                Err(_) => (Vec::new(), None),
+            };
+            if !buckets.is_empty() || note.is_some() {
+                let _ = keep(paths, Provider::OpenRouter, buckets, note, Utc::now());
+            }
+        }
+    }
     type Parse = fn(&Value) -> Vec<QuotaBucket>;
     type Say = fn(&Value) -> Option<String>;
-    let asked: [(Provider, &str, Parse, Say); 3] = [
-        (Provider::OpenRouter, OPENROUTER_KEY_URL, openrouter, |v| Some(openrouter_spend(v))),
+    let asked: [(Provider, &str, Parse, Say); 2] = [
         (Provider::OpenCode, OPENCODE_GO_URL, opencode_go, |_| None),
         (Provider::Vercel, VERCEL_URL, vercel, |v| Some(vercel_credit(v))),
     ];
@@ -270,11 +285,61 @@ fn bucket(provider: Provider, id: &str, name: &str, window: &str, left: f64) -> 
     }
 }
 
+const CREDIT_EMPTY_ID: &str = "credit-empty";
+
+fn credit_empty_bucket_id(provider: Provider) -> String {
+    format!("{}-{CREDIT_EMPTY_ID}", provider.db_text())
+}
+
+/// Records that an API provider refused a request for insufficient credits (e.g. HTTP 402), so the top bar does not
+/// keep showing a misleading 100% (such as OpenRouter's free-model daily counter) when paid credit is empty.
+pub fn note_credit_exhausted(paths: &HearthPaths, provider: Provider) {
+    let path = file(paths);
+    let Ok(_lock) = FileLock::exclusive(&lock_path_for(&path)) else { return };
+    let mut all = load(paths);
+    let key = provider.db_text().to_string();
+    let empty_id = credit_empty_bucket_id(provider);
+    let mut buckets = all.get(&key).map(|r| r.buckets.clone()).unwrap_or_default();
+    buckets.retain(|b| b.id != empty_id);
+    let mut empty = bucket(provider, CREDIT_EMPTY_ID, "Account credit", "credit", 0.0);
+    empty.description = Some("Credit used up".to_string());
+    buckets.insert(0, empty);
+    all.insert(key, Reading { at: Utc::now(), buckets, note: Some("Credit used up".to_string()) });
+    let _ = crate::ledger::write_json_atomic(&path, &all);
+}
+
+/// Clears a synthetic 402 credit-exhausted marker once a request succeeds again (e.g. after topping up).
+pub fn clear_credit_exhausted(paths: &HearthPaths, provider: Provider) {
+    let path = file(paths);
+    let Ok(_lock) = FileLock::exclusive(&lock_path_for(&path)) else { return };
+    let mut all = load(paths);
+    let key = provider.db_text().to_string();
+    let Some(r) = all.get_mut(&key) else { return };
+    let empty_id = credit_empty_bucket_id(provider);
+    let had = r.buckets.iter().any(|b| b.id == empty_id);
+    if !had {
+        return;
+    }
+    r.buckets.retain(|b| b.id != empty_id);
+    if r.note.as_deref() == Some("Credit used up") {
+        r.note = None;
+    }
+    let _ = crate::ledger::write_json_atomic(&path, &all);
+}
+
 /// The key's spending limit, when it has one, and the free models' requests of the day.
+#[cfg(test)]
 fn openrouter(v: &Value) -> Vec<QuotaBucket> {
+    openrouter_with_credits(v, None)
+}
+
+/// Combines OpenRouter's `/api/v1/key` with optional `/api/v1/credits` so accounts without a per-key cap still show
+/// their real remaining balance instead of only the free-model daily request counter.
+fn openrouter_with_credits(v: &Value, credits: Option<&Value>) -> Vec<QuotaBucket> {
     let mut out = Vec::new();
     let Some(data) = v.get("data") else { return out };
     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
+    let mut key_left: Option<f64> = None;
     if let (Some(limit), Some(left)) = (num(data, "limit"), num(data, "limit_remaining")) {
         if limit > 0.0 {
             let window = match data.get("limit_reset").and_then(Value::as_str) {
@@ -285,6 +350,14 @@ fn openrouter(v: &Value) -> Vec<QuotaBucket> {
             };
             let mut b = bucket(Provider::OpenRouter, "key", "Key limit", window, left / limit);
             b.description = Some(format!("${:.2} of ${limit:.2} left", left.max(0.0)));
+            out.push(b);
+            key_left = Some(left.max(0.0));
+        }
+    }
+    if let Some((total, left)) = openrouter_account_credits(credits) {
+        if key_left.is_none_or(|k| left < k) {
+            let mut b = bucket(Provider::OpenRouter, "credits", "Account credit", "credit", left / total);
+            b.description = Some(format!("${left:.2} of ${total:.2} left"));
             out.push(b);
         }
     }
@@ -300,12 +373,26 @@ fn openrouter(v: &Value) -> Vec<QuotaBucket> {
     out
 }
 
+fn openrouter_account_credits(credits: Option<&Value>) -> Option<(f64, f64)> {
+    let data = credits?.get("data")?;
+    let total = data.get("total_credits").and_then(Value::as_f64)?;
+    let used = data.get("total_usage").and_then(Value::as_f64)?;
+    (total > 0.0).then(|| (total, (total - used).max(0.0)))
+}
+
 /// What to say of a key without a limit.
 fn openrouter_spend(v: &Value) -> String {
     match v.get("data").and_then(|d| d.get("usage_monthly")).and_then(Value::as_f64) {
         Some(spent) => format!("No limit, ${spent:.2} this month"),
         None => "No limit on this key".to_string(),
     }
+}
+
+fn openrouter_spend_with_credits(v: &Value, credits: Option<&Value>) -> String {
+    if let Some((total, left)) = openrouter_account_credits(credits) {
+        return format!("${left:.2} of ${total:.2} credit left");
+    }
+    openrouter_spend(v)
 }
 
 /// A dollar amount, which Vercel writes as text.
@@ -480,6 +567,29 @@ mod tests {
         assert_eq!(seen(&openrouter(&json!({ "data": { "limit": 10, "limit_remaining": -2, "limit_reset": null } }))), [("credit".into(), 0)]);
         assert!(openrouter(&json!({ "error": "no" })).is_empty());
         assert_eq!(openrouter_spend(&json!({ "data": { "limit": null, "usage_monthly": 3.2 } })), "No limit, $3.20 this month");
+
+        // Account credits show real remaining balance when the key has no per-key cap.
+        let unlimited = json!({ "data": { "limit": null, "limit_remaining": null, "free_model_daily_requests": { "limit": 50, "remaining": 50 } } });
+        let credits = json!({ "data": { "total_credits": 5.0, "total_usage": 4.99 } });
+        let b = openrouter_with_credits(&unlimited, Some(&credits));
+        assert_eq!(seen(&b), [("credit".into(), 0), ("free/day".into(), 100)]);
+        assert_eq!(b[0].description.as_deref(), Some("$0.01 of $5.00 left"));
+        assert_eq!(openrouter_spend_with_credits(&unlimited, Some(&credits)), "$0.01 of $5.00 credit left");
+    }
+
+    #[test]
+    fn credit_exhausted_marker_drops_openrouter_bar_to_zero_and_clears_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let free = bucket(Provider::OpenRouter, "free", "Free models", "free/day", 1.0);
+        keep(&p, Provider::OpenRouter, vec![free], None, Utc::now()).unwrap();
+        note_credit_exhausted(&p, Provider::OpenRouter);
+        note_credit_exhausted(&p, Provider::OpenRouter);
+        let after = read(&p, Utc::now());
+        assert_eq!(seen(&after), [("credit".into(), 0), ("free/day".into(), 100)]);
+        clear_credit_exhausted(&p, Provider::OpenRouter);
+        let recovered = read(&p, Utc::now());
+        assert_eq!(seen(&recovered), [("free/day".into(), 100)]);
     }
 
     #[test]

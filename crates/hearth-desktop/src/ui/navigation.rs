@@ -2,6 +2,12 @@
 use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;
 
+/// Resolves a git worktree path back to its main repository folder so starting a new session from a worktree
+/// never turns a worktree slug (like `env2-a6ec60`) into a standalone project.
+fn main_project_folder(dir: &Path) -> PathBuf {
+    hearth_core::repo::main_folder(dir).unwrap_or_else(|| dir.to_path_buf())
+}
+
 /// The project name of a session that has none.
 const NO_PROJECT: &str = "general";
 
@@ -33,8 +39,9 @@ impl RelayUiState {
     }
 
     /// What a new session's place is called while there is none: a new PC has no project yet.
+    /// Pure remote chat APIs (OpenRouter, Mistral, Groq, etc.) need no local folder.
     pub fn needs_folder(&self) -> bool {
-        self.active_repo_for_new_session() == (NO_PROJECT.to_string(), None)
+        self.draft_provider.uses_folder() && self.active_repo_for_new_session() == (NO_PROJECT.to_string(), None)
     }
 
     /// "Starting new session in orchard with Claude".
@@ -44,6 +51,9 @@ impl RelayUiState {
             return format!("{} · starting with {}", run.repo, provider_display_short(run.provider));
         }
         let who = provider_display_short(self.draft_provider);
+        if !self.draft_provider.uses_folder() && self.active_repo_for_new_session().1.is_none() {
+            return format!("New chat with {who}");
+        }
         match self.needs_folder() {
             true => format!("New session with {who}: choose its folder"),
             false => {
@@ -56,6 +66,9 @@ impl RelayUiState {
     /// Whether the open conversation's folder has git: without it there are no changes to show and no worktree to make.
     /// A session that names no folder is taken to have it.
     pub fn in_git(&self) -> bool {
+        if self.selected_session().is_none() && !self.draft_provider.uses_folder() {
+            return false;
+        }
         let dir = match self.selected_session() {
             Some(s) => s.cwd.clone(),
             None => Some(self.active_repo_for_new_session().1.unwrap_or_default()),
@@ -69,9 +82,22 @@ impl RelayUiState {
     }
 
     pub fn active_repo_for_new_session(&self) -> (String, Option<PathBuf>) {
+        if self.selected_session().is_none() && !self.draft_provider.uses_folder() {
+            if let Some(repo_name) = &self.selected_repo {
+                let path = self
+                    .snapshot
+                    .repos
+                    .iter()
+                    .find(|r| r.name == *repo_name)
+                    .and_then(|r| r.path.clone());
+                return (repo_name.clone(), path);
+            }
+            return (NO_PROJECT.to_string(), None);
+        }
         if let Some(dir) = self.draft_folder.as_ref().filter(|_| self.selected_session().is_none()) {
+            let dir = main_project_folder(dir);
             let name = dir.file_name().map_or_else(|| dir.to_string_lossy(), |n| n.to_string_lossy());
-            return (name.into_owned(), Some(dir.clone()));
+            return (name.into_owned(), Some(dir));
         }
         if let Some(repo_name) = &self.selected_repo {
             let path = self
@@ -83,7 +109,13 @@ impl RelayUiState {
             return (repo_name.clone(), path);
         }
         if let Some(sel) = self.selected_session() {
-            return (sel.repo.clone(), sel.cwd.clone());
+            let dir = sel.cwd.as_deref().map(main_project_folder);
+            let name = dir
+                .as_deref()
+                .and_then(|d| d.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sel.repo.clone());
+            return (name, dir);
         }
         if let Some(first) = self.snapshot.repos.iter().find(|r| !self.is_hidden_project(&r.name)) {
             return (first.name.clone(), first.path.clone());
@@ -164,6 +196,7 @@ impl RelayUiState {
     pub fn open_new_page(&mut self) {
         self.composing_new_session = true;
         self.selected_session_id = None;
+        self.pending_switch = None;
         self.close_other_talk();
         self.runs.page = None;
         self.own_worktree = false;
@@ -526,6 +559,9 @@ impl RelayUiState {
             return;
         }
         let prev_id = self.selected_session_id.clone();
+        if prev_id.as_deref() != Some(session_id.as_str()) {
+            self.pending_switch = None;
+        }
         self.leave_new_session_draft(ui, ids);
         self.selected_session_id = Some(session_id.clone());
         // Fast path: if the target row is already rendered in the sidebar, mutate ONLY

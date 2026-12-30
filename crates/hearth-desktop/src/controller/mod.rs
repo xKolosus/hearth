@@ -10,6 +10,7 @@ mod other_pcs;
 mod phone;
 mod platforms;
 mod projects;
+pub(crate) mod provider_switch;
 mod settings;
 mod setup;
 pub(crate) mod turns;
@@ -141,11 +142,15 @@ pub(crate) struct HearthApp {
     /// The picture dialog that is open: the file chosen, whether Hearth can draw it, and for which project.
     pub(crate) icon_rx: Option<(Receiver<Option<(bool, PathBuf)>>, String)>,
     pub(crate) folder_box: crate::folder_box::FolderBox,
+    /// Per-provider `/` slash-command autocomplete popup anchored to the composer.
+    pub(crate) slash_popup: crate::slash_popup::SlashPopup,
     /// Pasted pictures still being saved.
     pub(crate) paste_rx: Vec<Receiver<Result<std::path::PathBuf, String>>>,
 
     /// Model, effort and plan mode beside the composer, and where each send's choice comes from.
     pub(crate) run_picker: RunPicker,
+    /// Continuation run awaiting its new session id so it can be linked to its parent thread.
+    pub(crate) pending_continuation: Option<(crate::runs::RunKey, String)>,
     /// The shown session's model when the picker was built: it may change in another app.
     pub(crate) picker_model: String,
     pub(crate) run_choices: RunChoices,
@@ -272,6 +277,7 @@ impl HearthApp {
         let drafts_noted = draft_file.load();
         (state.drafts, state.unsent) = drafts_noted.clone();
         state.turns = crate::turn_log::TurnLog::load(&paths.hearth_state_dir);
+        state.thread_links = provider_switch::load_thread_links(&paths.hearth_state_dir);
         let palette = CommandPalette::new(state.palette);
         let projects = ProjectPicker::new(state.palette);
         let phone = phone::PhoneSide::new(state.palette);
@@ -325,8 +331,10 @@ impl HearthApp {
             folder_rx: None,
             icon_rx: None,
             folder_box: Default::default(),
+            slash_popup: Default::default(),
             paste_rx: Vec::new(),
             run_picker,
+            pending_continuation: None,
             picker_model: String::new(),
             run_choices: RunChoices::default(),
             model_lists,
@@ -618,8 +626,7 @@ impl HearthApp {
     pub(crate) fn sync_run_picker(&mut self, ui: &mut Ui) -> bool {
         let selected = self.state.selected_session();
         let provider = self.state.active_composer_provider();
-        let shown_provider = selected.map_or(provider, |s| s.provider);
-        self.model_lists.want(shown_provider, &self.config);
+        self.model_lists.want(provider, &self.config);
         // Runs after every frame: the usual case (nothing changed) must not allocate.
         let ran = selected.map_or("", |s| s.model.as_str());
         if self.run_picker.shows_composer(selected, provider) && self.picker_model == ran {
@@ -628,15 +635,14 @@ impl HearthApp {
         let target = PickerTarget::for_composer(selected, provider);
         let listed = self.model_lists.models(target.provider()).to_vec();
         // The model the session's transcript says it runs.
-        let session_model = selected.and_then(|s| session_model_for(s, &listed));
+        let session_model = selected.filter(|s| s.provider == provider).and_then(|s| session_model_for(s, &listed));
         let choice = self.run_choices.shown_for(self.db.as_ref(), &self.config, &target, session_model, &listed);
         self.picker_model = ran.to_string();
         let defaults = RunChoices::defaults(&self.config, target.provider());
-        let is_new = matches!(target, PickerTarget::NewSession(_));
         self.run_picker.never_asks = self.config.provider(target.provider()).skip_permissions_headless;
         self.run_picker.show(ui, &mut self.state.pickers, target, choice, &defaults, &listed);
         self.follow_chosen_models(ui);
-        if is_new {
+        if self.state.other_talk().is_none() {
             let offered = self.state.offered_providers();
             let quota = self.state.counting_quota();
             self.run_picker.offer(&mut self.state.pickers, offered, |p| crate::ui::left_of(&quota, p));
@@ -1154,6 +1160,7 @@ impl HearthApp {
                     self.state.refresh_topbar_breadcrumb(ui, &self.ids);
                 }
             }
+            self.on_continuation_learned(ui, key, session_id);
             if let Err(e) = self.run_choices.session_learned(self.db.as_ref(), key, session_id) {
                 self.state.toast = Some(format!("Could not keep the new session's model choice: {e}"));
             }

@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     fn item<'a>(role: &'a str, text: &'a str, at: i64) -> FeedItem<'a> {
-        FeedItem { role, text, timestamp: DateTime::from_timestamp(1_800_000_000 + at, 0), tool_name: None, note: None, mail_peer: None }
+        FeedItem { role, text, timestamp: DateTime::from_timestamp(1_800_000_000 + at, 0), tool_name: None, model: None, provider: None, note: None, mail_peer: None }
     }
 
     #[test]
@@ -228,8 +228,8 @@ mod tests {
 
     #[test]
     fn identical_calls_without_timestamps_get_distinct_keys() {
-        let a = FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("Bash"), note: None, mail_peer: None };
-        let b = FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("Bash"), note: None, mail_peer: None };
+        let a = FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("Bash"), model: None, provider: None, note: None, mail_peer: None };
+        let b = FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("Bash"), model: None, provider: None, note: None, mail_peer: None };
         let mut folds = FeedFolds::default();
         folds.begin(Some("other-pc".into()));
         let k1 = folds.next_key(&a);

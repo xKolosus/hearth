@@ -329,7 +329,7 @@ mod tests {
         say(&mut state, &mut ui, RunEvent::Delta("It is done.".into()));
         let parts = state.shown_run().unwrap().parts.clone();
         let at = Some(Utc::now());
-        let item = |text| FeedItem { role: "assistant", text, timestamp: at, tool_name: None, note: None, mail_peer: None };
+        let item = |text| FeedItem { role: "assistant", text, timestamp: at, tool_name: None, model: None, provider: None, note: None, mail_peer: None };
         assert_eq!(first_untold(&[], Utc::now(), &parts), 0);
         assert_eq!(first_untold(&[item("You are right: **mouse** to move.\n\n- a shop\n- a map")], Utc::now(), &parts), 1);
         assert_eq!(first_untold(&[item("Something else")], Utc::now(), &parts), 0);

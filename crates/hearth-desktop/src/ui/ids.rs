@@ -455,6 +455,10 @@ pub struct RelayUiState {
     pub draft_provider: Provider,
     /// The folder chosen for new sessions; a project chosen in the sidebar takes its place.
     pub draft_folder: Option<PathBuf>,
+    /// Pending mid-chat provider switch for the selected session: `(session_id, target_provider, target_choice)`.
+    pub pending_switch: Option<(String, Provider, hearth_core::RunChoice)>,
+    /// Continuation links (`child_session_id -> parent_session_id`) so cross-provider switches render as one thread.
+    pub thread_links: HashMap<String, String>,
     /// The new session gets a worktree of its own, made when its first message is sent.
     pub own_worktree: bool,
     /// Why a worktree can not be made for it, until it is tried again.

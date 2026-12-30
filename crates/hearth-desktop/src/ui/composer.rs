@@ -6,17 +6,33 @@ impl RelayUiState {
     // Permissions Mode Chip & Quick Approval Bar
     // -------------------------------------------------------------------------
     pub fn active_composer_provider(&self) -> Provider {
-        self.selected_session()
-            .map(|s| s.provider)
-            .unwrap_or(self.draft_provider)
+        if let Some(sel) = self.selected_session() {
+            if let Some((sid, target, _)) = self.pending_switch.as_ref() {
+                if sid == &sel.id {
+                    return *target;
+                }
+            }
+            return sel.provider;
+        }
+        self.draft_provider
+    }
+
+    /// Pending target provider for the currently selected session when switching mid-chat.
+    pub fn pending_switch_provider(&self) -> Option<Provider> {
+        let sel = self.selected_session()?;
+        let (sid, target, _) = self.pending_switch.as_ref()?;
+        (sid == &sel.id && *target != sel.provider).then_some(*target)
     }
 
     pub fn sync_draft_provider_ui(&self, ui: &mut Ui, ids: &Ids) {
         let is_new = self.selected_session().is_none();
         // Once its first message is sent there is nothing left to choose.
         let open = is_new && self.shown_run().is_none();
-        ui.set_visible(ids.btn_folder, open);
-        ui.set_visible(ids.btn_own_worktree, open && self.in_git());
+        let switch_needs_folder = self.selected_session().is_some_and(|sel| {
+            sel.cwd.is_none() && self.pending_switch_provider().is_some_and(Provider::uses_folder)
+        });
+        ui.set_visible(ids.btn_folder, (open && self.draft_provider.uses_folder()) || switch_needs_folder);
+        ui.set_visible(ids.btn_own_worktree, open && self.draft_provider.uses_folder() && self.in_git());
         // There is nothing yet that a first message could wait for.
         ui.set_visible(ids.btn_queue, !is_new);
         if is_new {
@@ -37,6 +53,9 @@ impl RelayUiState {
             self.insp_provider_state.set(Some(self.draft_provider));
             ui.set_text(ids.insp_target_label, &self.new_session_line());
             ui.mark_dirty(ids.insp_brand_icon);
+            ui.mark_dirty(ids.insp_target_icon);
+        } else if let Some(target) = self.pending_switch_provider() {
+            self.insp_provider_state.set(Some(target));
             ui.mark_dirty(ids.insp_target_icon);
         }
     }

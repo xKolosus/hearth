@@ -40,6 +40,7 @@ mod runs;
 mod section_times;
 mod serve_follow;
 mod setup_page;
+mod slash_popup;
 mod stop_key;
 mod stopped;
 mod svg_icon;
@@ -199,6 +200,9 @@ impl HearthApp {
         }
         if key == Key::V && mods == Mods::CTRL && ui.focused == Some(self.ids.composer) && self.paste_into_composer(ui) {
             self.sync_thumb_timer(ctx);
+            return true;
+        }
+        if mods == Mods::NONE && self.slash_popup.is_open() && self.slash_popup.key(ui, self.ids.composer, key, &self.state.palette) {
             return true;
         }
         if mods == Mods::NONE && (self.state.pickers.key(ui, key) || self.diff_panel.picker_key(ui, key)) {
@@ -593,6 +597,9 @@ impl HearthApp {
             PickerOutcome::Consumed => return self.show_roles(ui),
             PickerOutcome::Ignored => {}
         }
+        if self.slash_popup.handle_event(ui, self.ids.composer, &ev) {
+            return;
+        }
         if self.on_settings_event(ui, &ev) {
             self.sync_thumb_timer(ctx);
             return;
@@ -654,11 +661,17 @@ impl HearthApp {
             UiEvent::Action(ACTION_NEW_WORKTREE) => self.run_command(ui, keymap::Command::NewWorktree),
             UiEvent::Action(ACTION_NEXT_ASKS) => self.run_command(ui, keymap::Command::Triage),
             UiEvent::Action(ACTION_PALETTE) => self.run_command(ui, keymap::Command::Palette),
+            UiEvent::Changed(id) if id == self.ids.composer => {
+                let provider = self.state.active_composer_provider();
+                let dir = self.state.selected_session().and_then(|s| s.cwd.clone()).or_else(|| self.state.active_repo_for_new_session().1);
+                self.slash_popup.sync(ui, self.ids.composer, provider, dir.as_deref(), &self.state.palette);
+            }
             UiEvent::Changed(id) if id == self.ids.search_input => {
                 let query = ui.field_text(self.ids.search_input).to_string();
                 self.state.set_search_query(ui, &mut self.ids, query);
             }
             UiEvent::Submit(id) if id == self.ids.composer => {
+                self.slash_popup.close(ui);
                 self.handle_send_selected(ui);
             }
             UiEvent::Submit(id) if id == self.ids.pages.site.field => {

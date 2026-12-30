@@ -21,6 +21,8 @@ pub struct HistoryMessage {
     pub text: String,
     pub timestamp: Option<DateTime<Utc>>,
     pub tool_name: Option<String>,
+    pub model: Option<String>,
+    pub provider: Option<Provider>,
 }
 
 #[derive(Debug, Clone)]
@@ -306,7 +308,19 @@ fn push_msg(
     timestamp: Option<DateTime<Utc>>,
     tool_name: Option<String>,
 ) {
-    out.push(HistoryMessage { byte_start, byte_end, role: role.into(), text, timestamp, tool_name });
+    out.push(HistoryMessage { byte_start, byte_end, role: role.into(), text, timestamp, tool_name, model: None, provider: None });
+}
+
+fn push_msg_with_model(
+    out: &mut Vec<HistoryMessage>,
+    (byte_start, byte_end): (u64, u64),
+    role: &str,
+    text: String,
+    timestamp: Option<DateTime<Utc>>,
+    tool_name: Option<String>,
+    model: Option<String>,
+) {
+    out.push(HistoryMessage { byte_start, byte_end, role: role.into(), text, timestamp, tool_name, model, provider: None });
 }
 
 pub(crate) fn unquote_arg(v: &Value) -> Option<String> {
@@ -438,10 +452,17 @@ fn parse_claude_history_value(
         }
         "assistant" if is_stand_in(v) => {}
         "assistant" => {
+            let msg_model = v
+                .get("message")
+                .and_then(|m| m.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
             if let Some(s) = content.and_then(Value::as_str) {
                 let t = s.trim();
                 if !t.is_empty() {
-                    push_msg(&mut out, span, "assistant", truncate_readable(t, MAX_MSG_CHARS), ts, None);
+                    push_msg_with_model(&mut out, span, "assistant", truncate_readable(t, MAX_MSG_CHARS), ts, None, msg_model);
                 }
             } else if let Some(Value::Array(arr)) = content {
                 let mut pending_text: Vec<&str> = Vec::new();
@@ -453,13 +474,14 @@ fn parse_claude_history_value(
                     let joined = buf.join("\n");
                     buf.clear();
                     if !joined.trim().is_empty() {
-                        push_msg(
+                        push_msg_with_model(
                             out,
                             span,
                             "assistant",
                             truncate_readable(&joined, MAX_MSG_CHARS),
                             ts,
                             None,
+                            msg_model.clone(),
                         );
                     }
                 };

@@ -169,6 +169,12 @@ impl Provider {
         !self.is_subscription()
     }
 
+    /// Whether this provider runs locally against a project folder (CLI coding agents).
+    /// Pure remote chat APIs need no project folder on disk.
+    pub fn uses_folder(self) -> bool {
+        matches!(self, Provider::Google | Provider::Anthropic | Provider::OpenCode)
+    }
+
     pub fn other(self) -> Provider {
         match self {
             Provider::Google => Provider::Anthropic,

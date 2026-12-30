@@ -108,6 +108,8 @@ struct NativeJsonlLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     repo: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
@@ -121,6 +123,25 @@ pub fn native_session_path(state_dir: &Path, provider: Provider, session_id: &st
         .join("sessions")
         .join(provider.db_text())
         .join(format!("{session_id}.jsonl"))
+}
+
+/// Finds an existing Hearth-native session file under any API provider folder when continuing a conversation on a
+/// different API provider, falling back to [`native_session_path`] for a brand-new session.
+pub fn find_native_session_path(state_dir: &Path, provider: Provider, session_id: &str) -> PathBuf {
+    let direct = native_session_path(state_dir, provider, session_id);
+    if direct.is_file() {
+        return direct;
+    }
+    let target = format!("{session_id}.jsonl");
+    if let Ok(entries) = fs::read_dir(state_dir.join("sessions")) {
+        for entry in entries.flatten() {
+            let candidate = entry.path().join(&target);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    direct
 }
 
 /// Generates a filesystem-safe unique Hearth-native session id for a provider.
@@ -150,6 +171,7 @@ pub fn append_native_turn(
         content: prompt.to_string(),
         timestamp: ts_str.clone(),
         model: None,
+        provider: Some(provider.db_text().to_string()),
         repo: Some(repo.to_string()),
         cwd: cwd_str.clone(),
         tokens: None,
@@ -159,6 +181,7 @@ pub fn append_native_turn(
         content: assistant_text.to_string(),
         timestamp: ts_str,
         model: (!model.is_empty()).then(|| model.to_string()),
+        provider: Some(provider.db_text().to_string()),
         repo: Some(repo.to_string()),
         cwd: cwd_str,
         tokens: Some(tokens),
@@ -168,7 +191,7 @@ pub fn append_native_turn(
 
 fn append_lines(state_dir: &Path, provider: Provider, session_id: &str, lines: &[NativeJsonlLine]) -> Result<PathBuf, String> {
     validate_session_id(session_id)?;
-    let path = native_session_path(state_dir, provider, session_id);
+    let path = find_native_session_path(state_dir, provider, session_id);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -246,6 +269,7 @@ pub fn parse_hearth_native_jsonl(
     let file = File::open(path).ok()?;
     let reader = BufReader::new(file);
 
+    let mut active_provider = provider;
     let mut title = String::new();
     let mut model = String::new();
     let mut repo_hint: Option<String> = None;
@@ -292,6 +316,9 @@ pub fn parse_hearth_native_jsonl(
         if let Some(m) = entry.model.as_deref().filter(|s| !s.trim().is_empty()) {
             model = m.to_string();
         }
+        if let Some(p) = entry.provider.as_deref().and_then(Provider::from_db_text) {
+            active_provider = p;
+        }
         if let Some(tok) = entry.tokens {
             tokens.add(tok);
         }
@@ -335,7 +362,7 @@ pub fn parse_hearth_native_jsonl(
 
     Some(SessionRecord {
         id: id.to_string(),
-        provider,
+        provider: active_provider,
         model,
         title,
         repo,
@@ -381,6 +408,16 @@ pub fn parse_native_history_value(
         .and_then(|x| x.as_str())
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&Utc));
+    let model = v
+        .get("model")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let provider = v
+        .get("provider")
+        .and_then(|x| x.as_str())
+        .and_then(Provider::from_db_text);
     Some(HistoryMessage {
         byte_start,
         byte_end,
@@ -388,6 +425,8 @@ pub fn parse_native_history_value(
         text,
         timestamp,
         tool_name: None,
+        model,
+        provider,
     })
 }
 
@@ -484,6 +523,37 @@ pub fn parse_sse_line(line: &str) -> Option<SseDelta> {
     })
 }
 
+/// Default output token cap sent to OpenRouter so it does not pre-reserve a model's entire 128k+ context window
+/// against a small credit balance and reject short prompts with HTTP 402.
+const OPENROUTER_DEFAULT_MAX_TOKENS: u64 = 8_192;
+const OPENROUTER_MIN_AFFORD_TOKENS: u64 = 256;
+
+/// Extracts `<N>` from OpenRouter's 402 body ("...can only afford <N>...").
+pub(crate) fn affordable_tokens(err_body: &str) -> Option<u64> {
+    let lower = err_body.to_ascii_lowercase();
+    let rest = lower.split_once("can only afford ")?.1;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    (!digits.is_empty()).then(|| digits.parse().ok()).flatten()
+}
+
+/// Computes a safe retry `max_tokens` when OpenRouter rejects with HTTP 402 and names how many tokens the account can
+/// still afford; returns `None` when the balance cannot even afford a short answer.
+pub(crate) fn retry_max_tokens(err_body: &str, attempted: u64) -> Option<u64> {
+    let afford = affordable_tokens(err_body)?;
+    if afford < OPENROUTER_MIN_AFFORD_TOKENS || afford >= attempted {
+        return None;
+    }
+    Some(afford.saturating_sub(64).max(OPENROUTER_MIN_AFFORD_TOKENS).min(afford))
+}
+
+fn looks_like_credit_exhaustion(code: u16, err_body: &str) -> bool {
+    if code == 402 {
+        return true;
+    }
+    let lower = err_body.to_ascii_lowercase();
+    lower.contains("creditserror") || lower.contains("insufficient balance") || lower.contains("requires more credits")
+}
+
 /// The most a prompt carries of other agents' messages; the rest waits for the next one.
 const MAX_MAIL_CHARS: usize = 16_000;
 
@@ -543,7 +613,7 @@ pub fn execute_openai_compat_run(
             "content": "You are in Plan mode. Analyze carefully and propose a clear plan without assuming edits have been applied."
         }));
     }
-    let session_path = native_session_path(&paths.hearth_state_dir, req.provider, &session_id);
+    let session_path = find_native_session_path(&paths.hearth_state_dir, req.provider, &session_id);
     if session_path.is_file() {
         for msg in read_native_history(&session_path) {
             match msg.role.as_str() {
@@ -570,6 +640,7 @@ pub fn execute_openai_compat_run(
             content: text.to_string(),
             timestamp: Utc::now().to_rfc3339(),
             model: model.map(str::to_string),
+            provider: Some(req.provider.db_text().to_string()),
             repo: Some(req.repo.clone()),
             cwd: req.cwd.as_deref().map(|p| p.to_string_lossy().to_string()),
             tokens,
@@ -584,7 +655,7 @@ pub fn execute_openai_compat_run(
     };
     let refused = |why: String| {
         let why = without_key(why);
-        keep(ROLE_ERROR, &why, None, None);
+        keep(ROLE_ERROR, &why, Some(&model), None);
         Err(why)
     };
 
@@ -597,6 +668,9 @@ pub fn execute_openai_compat_run(
     if req.provider != Provider::Mistral {
         body["stream_options"] = json!({ "include_usage": true });
     }
+    if req.provider == Provider::OpenRouter {
+        body["max_tokens"] = json!(OPENROUTER_DEFAULT_MAX_TOKENS);
+    }
 
     let agent = ureq::Agent::config_builder()
         // A long answer may take its time; a silent line may not.
@@ -607,34 +681,54 @@ pub fn execute_openai_compat_run(
         .build()
         .new_agent();
 
-    let mut request = agent
-        .post(&url)
-        .header("Content-Type", "application/json");
-    if let Some(key) = &key {
-        request = request.header("Authorization", &format!("Bearer {}", key.expose()));
-    }
-    for (k, v) in preset.extra_headers {
-        request = request.header(*k, *v);
-    }
-    if req.provider == Provider::OpenCode {
-        // Its Go plan answers only an app that says its name and keeps one id for a conversation.
-        request = request.header("User-Agent", concat!("hearth/", env!("CARGO_PKG_VERSION"))).header("x-opencode-session", &session_id);
-    }
+    let send_once = |payload: &Value| {
+        let mut request = agent.post(&url).header("Content-Type", "application/json");
+        if let Some(key) = &key {
+            request = request.header("Authorization", &format!("Bearer {}", key.expose()));
+        }
+        for (k, v) in preset.extra_headers {
+            request = request.header(*k, *v);
+        }
+        if req.provider == Provider::OpenCode {
+            // Its Go plan answers only an app that says its name and keeps one id for a conversation.
+            request = request.header("User-Agent", concat!("hearth/", env!("CARGO_PKG_VERSION"))).header("x-opencode-session", &session_id);
+        }
+        request.send_json(payload)
+    };
 
-    let mut resp = match request.send_json(&body) {
+    let mut resp = match send_once(&body) {
         Ok(resp) => resp,
         Err(e) => return refused(format!("{} could not be reached: {e}", req.provider.label())),
     };
 
-    let status = resp.status();
+    let mut status = resp.status();
     if !status.is_success() {
-        let code = status.as_u16();
-        let err_body = resp.body_mut().read_to_string().unwrap_or_default();
-        return refused(refusal(req.provider.label(), code, &err_body));
+        let mut code = status.as_u16();
+        let mut err_body = resp.body_mut().read_to_string().unwrap_or_default();
+        if req.provider == Provider::OpenRouter && code == 402 {
+            if let Some(capped) = retry_max_tokens(&err_body, OPENROUTER_DEFAULT_MAX_TOKENS) {
+                body["max_tokens"] = json!(capped);
+                if let Ok(retried) = send_once(&body) {
+                    resp = retried;
+                    status = resp.status();
+                    if !status.is_success() {
+                        code = status.as_u16();
+                        err_body = resp.body_mut().read_to_string().unwrap_or_default();
+                    }
+                }
+            }
+        }
+        if !status.is_success() {
+            if looks_like_credit_exhaustion(code, &err_body) {
+                crate::provider_limits::note_credit_exhausted(paths, req.provider);
+            }
+            return refused(refusal(req.provider.label(), code, &err_body));
+        }
     }
     if let (Some(db), Some((_, ids))) = (&mailbox, &mail) {
         let _ = db.mark_delivered(&session_id, ids, Some(DeliveryRoute::PromptHook), true, Utc::now());
     }
+    crate::provider_limits::clear_credit_exhausted(paths, req.provider);
     let limits = resp.headers().iter().filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?)));
     crate::provider_limits::note_headers(paths, req.provider, &model, limits);
 

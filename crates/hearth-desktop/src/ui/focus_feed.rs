@@ -1,6 +1,6 @@
 #[allow(unused_imports)]
 use super::*;
-use super::message_render::{MailPeer, ROLE_AGENT_MAIL_IN, ROLE_AGENT_MAIL_OUT, ROLE_CHANGES, ROLE_STOPPED};
+use super::message_render::{MailPeer, ROLE_AGENT_MAIL_IN, ROLE_AGENT_MAIL_OUT, ROLE_CHANGES, ROLE_STOPPED, ROLE_SWITCH};
 use super::turn_card::TurnCards;
 use hearth_core::openai_compat::ROLE_ERROR;
 
@@ -82,7 +82,7 @@ fn add_landing<'a>(items: &mut Vec<FeedItem<'a>>, prompt: &'a str, sent_at: Date
     let has = |items: &[FeedItem], role: &str| {
         items.iter().any(|i| (i.role == role) && i.note.is_none() && i.timestamp.map_or(i.text.trim() == prompt.trim(), |t| t >= from))
     };
-    let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, note: None, mail_peer: None };
+    let item = |role, text| FeedItem { role, text, timestamp: Some(sent_at), tool_name: None, model: None, provider: None, note: None, mail_peer: None };
     if !has(items, "user") {
         add_in_time(items, item("user", prompt), cut);
     }
@@ -110,7 +110,7 @@ fn add_said<'a>(items: &mut Vec<FeedItem<'a>>, said: &'a [crate::runs::Said], cu
         let told = items.iter().any(|i| i.role == "user" && i.timestamp.is_some_and(|t| t >= from) && bare(i.text) == bare(&s.text));
         if !told {
             let note = (!s.heard).then_some("goes in at its next step");
-            let item = FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, note, mail_peer: None };
+            let item = FeedItem { role: "user", text: &s.text, timestamp: Some(s.at), tool_name: None, model: None, provider: None, note, mail_peer: None };
             // One that still waits is the newest of all.
             if s.heard { add_in_time(items, item, cut) } else { items.push(item) }
         }
@@ -130,7 +130,7 @@ fn end_of_stopped(items: &[FeedItem<'_>], s: &crate::stopped::StoppedAnswer) -> 
 fn mark_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = &'a crate::stopped::StoppedAnswer>) {
     for s in stopped {
         if let Some(at) = end_of_stopped(items, s) {
-            items.insert(at, FeedItem { role: ROLE_STOPPED, text: "", timestamp: Some(s.sent_at), tool_name: None, note: None, mail_peer: None });
+            items.insert(at, FeedItem { role: ROLE_STOPPED, text: "", timestamp: Some(s.sent_at), tool_name: None, model: None, provider: None, note: None, mail_peer: None });
         }
     }
 }
@@ -140,7 +140,7 @@ fn add_stopped<'a>(items: &mut Vec<FeedItem<'a>>, stopped: impl Iterator<Item = 
     for s in stopped {
         let missing = super::live_answer::first_untold(items, s.sent_at, &s.parts);
         let Some(at) = end_of_stopped(items, s) else { continue };
-        let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, note: None, mail_peer: None };
+        let part = |text| FeedItem { role: "assistant", text, timestamp: Some(s.sent_at), tool_name: None, model: None, provider: None, note: None, mail_peer: None };
         items.splice(at..at, s.parts[missing..].iter().filter(|p| !p.trim().is_empty()).map(|p| part(p)));
     }
 }
@@ -306,12 +306,25 @@ impl RelayUiState {
             );
             ui.set_text(ids.insp_meta, &meta_line);
 
-            let target_line = match sel.branch.as_deref() {
-                Some(br) if !br.is_empty() => format!("{} · {br}", sel.repo),
-                _ => sel.repo.clone(),
+            let (target_line, target_ink) = if let Some(next) = self.pending_switch_provider() {
+                let who = provider_display_short(next);
+                let line = if !sel.provider.uses_folder() && !next.uses_folder() {
+                    format!("Switching to {who} in this chat")
+                } else if next.uses_folder() && sel.cwd.is_none() && self.draft_folder.is_none() {
+                    format!("Switching to {who} \u{b7} choose a folder on Send")
+                } else {
+                    format!("Continuing this chat with {who}")
+                };
+                (line, p.accent)
+            } else {
+                let line = match sel.branch.as_deref() {
+                    Some(br) if !br.is_empty() => format!("{} · {br}", sel.repo),
+                    _ => sel.repo.clone(),
+                };
+                (line, p.ink)
             };
             ui.set_text(ids.insp_target_label, &target_line);
-            ui.set_color(ids.insp_target_label, p.ink);
+            ui.set_color(ids.insp_target_label, target_ink);
             self.refresh_elsewhere(ui, ids);
 
             let target = sel.provider.other();
@@ -457,36 +470,114 @@ impl RelayUiState {
             let mut needed_thumbs: Vec<PathBuf> = Vec::new();
             let thumbs_ref = Rc::clone(&self.thumbs_shared);
 
-            let mut items: Vec<FeedItem<'_>> = if use_paged {
-                self.active_history
-                    .as_ref()
-                    .unwrap()
-                    .messages
-                    .iter()
-                    .map(|msg| FeedItem {
+            // Ancestor sessions continued into this one (cross-provider switches) are stitched above on the
+            // first/only page so the conversation reads continuously in one view.
+            let ancestor_ids = if hist_for_sel.is_none_or(|h| !h.has_older) {
+                crate::controller::provider_switch::ancestors_of(&self.thread_links, &sel.id)
+            } else {
+                Vec::new()
+            };
+            let ancestors: Vec<&SessionRecord> = ancestor_ids
+                .iter()
+                .filter_map(|id| self.snapshot.find_session(id))
+                .collect();
+            let switch_labels: Vec<String> = (0..ancestors.len())
+                .map(|idx| {
+                    let next_prov = ancestors.get(idx + 1).map_or(sel.provider, |s| s.provider);
+                    format!("Switched to {}", provider_display_short(next_prov))
+                })
+                .collect();
+            let mut items: Vec<FeedItem<'_>> = Vec::new();
+            for (idx, anc) in ancestors.iter().enumerate() {
+                let start = anc.recent_messages.len().saturating_sub(18);
+                for msg in &anc.recent_messages[start..] {
+                    if !self.show_history_tools && msg.role == "tool" {
+                        continue;
+                    }
+                    items.push(FeedItem {
                         role: &msg.role,
                         text: &msg.text,
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
+                        model: (!anc.model.is_empty()).then_some(anc.model.as_str()),
+                        provider: Some(anc.provider),
                         note: None,
                         mail_peer: None,
-                    })
-                    .collect()
+                    });
+                }
+                items.push(FeedItem {
+                    role: ROLE_SWITCH,
+                    text: &switch_labels[idx],
+                    timestamp: anc.updated_at,
+                    tool_name: None,
+                    model: None,
+                    provider: None,
+                    note: None,
+                    mail_peer: None,
+                });
+            }
+
+            let mut inline_switch_labels: Vec<String> = Vec::new();
+            let mut inline_switch_at: Vec<(usize, usize)> = Vec::new();
+            let current_start = items.len();
+            if use_paged {
+                let mut prev_turn_prov: Option<Provider> = None;
+                for msg in &self.active_history.as_ref().unwrap().messages {
+                    if let Some(mp) = msg.provider {
+                        if let Some(prev) = prev_turn_prov {
+                            if prev != mp && msg.role == "user" {
+                                let label_idx = inline_switch_labels.len();
+                                inline_switch_labels.push(format!("Switched to {}", provider_display_short(mp)));
+                                inline_switch_at.push((items.len(), label_idx));
+                            }
+                        }
+                        prev_turn_prov = Some(mp);
+                    }
+                    items.push(FeedItem {
+                        role: &msg.role,
+                        text: &msg.text,
+                        timestamp: msg.timestamp,
+                        tool_name: msg.tool_name.as_deref(),
+                        model: msg.model.as_deref(),
+                        provider: msg.provider,
+                        note: None,
+                        mail_peer: None,
+                    });
+                }
             } else {
                 let start = sel.recent_messages.len().saturating_sub(18);
-                sel.recent_messages[start..]
-                    .iter()
-                    .filter(|msg| self.show_history_tools || msg.role != "tool")
-                    .map(|msg| FeedItem {
+                for msg in &sel.recent_messages[start..] {
+                    if !self.show_history_tools && msg.role == "tool" {
+                        continue;
+                    }
+                    items.push(FeedItem {
                         role: &msg.role,
                         text: &msg.text,
                         timestamp: msg.timestamp,
                         tool_name: msg.tool_name.as_deref(),
+                        model: None,
+                        provider: None,
                         note: None,
                         mail_peer: None,
-                    })
-                    .collect()
-            };
+                    });
+                }
+            }
+            for &(pos, label_idx) in inline_switch_at.iter().rev() {
+                items.insert(
+                    pos,
+                    FeedItem {
+                        role: ROLE_SWITCH,
+                        text: &inline_switch_labels[label_idx],
+                        timestamp: items.get(pos).and_then(|i| i.timestamp),
+                        tool_name: None,
+                        model: None,
+                        provider: None,
+                        note: None,
+                        mail_peer: None,
+                    },
+                );
+            }
+            let _ = current_start;
             // A message sent from Hearth reaches an open session as added context, which its transcript does not hold as a
             // message: it takes its place here by time. On an older or newer page only what falls inside it is shown.
             let page = hist_for_sel.filter(|_| use_paged);
@@ -503,7 +594,7 @@ impl RelayUiState {
                 let at = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= m.created_at)).map_or(0, |k| k + 1);
                 items.insert(
                     at,
-                    FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, note: Some(note), mail_peer: None },
+                    FeedItem { role: "user", text: &m.body, timestamp: Some(m.created_at), tool_name: None, model: None, provider: None, note: Some(note), mail_peer: None },
                 );
             }
             // Cross-agent mail sent to or from this session appears inline chronologically (T3-style) with a clickable
@@ -540,6 +631,8 @@ impl RelayUiState {
                         text: &m.body,
                         timestamp: Some(m.created_at),
                         tool_name: None,
+                        model: None,
+                        provider: None,
                         note: Some(note),
                         mail_peer: Some(MailPeer { label: peer_label, session_id: peer_sid.as_deref() }),
                     },
@@ -574,7 +667,7 @@ impl RelayUiState {
             for turn in cards.turns.iter().filter(|t| last.is_none_or(|l| t.ended_at <= l)) {
                 // Under its answer. On a page of newer messages neither is there.
                 if let Some(at) = items.iter().rposition(|i| i.timestamp.is_some_and(|t| t <= turn.ended_at)) {
-                    items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, note: None, mail_peer: None });
+                    items.insert(at + 1, FeedItem { role: ROLE_CHANGES, text: "", timestamp: Some(turn.ended_at), tool_name: None, model: None, provider: None, note: None, mail_peer: None });
                 }
             }
             let answers = self.shown_run().is_some_and(|r| r.parts.iter().skip(live_from).any(|part| !part.trim().is_empty()));
@@ -722,7 +815,14 @@ impl RelayUiState {
                 ("No session selected", "Start a new session or pick one from the sidebar", "No messages to display.")
             };
             ui.set_text(ids.insp_model, title);
-            ui.set_text(ids.insp_repo_badge, if self.needs_folder() { "No folder yet" } else { &target_repo });
+            let repo_badge = if self.needs_folder() {
+                "No folder yet"
+            } else if !self.draft_provider.uses_folder() && target_repo == "general" {
+                "General chat"
+            } else {
+                &target_repo
+            };
+            ui.set_text(ids.insp_repo_badge, repo_badge);
             ui.set_color(ids.insp_repo_badge, p.body);
             ui.set_fill(ids.insp_repo_badge, Some(p.surface));
             ui.set_visible(ids.insp_status_badge, false);
@@ -773,7 +873,7 @@ impl RelayUiState {
         let Some((who, why)) = shown else { return };
         let landed = self.selected_session_id.as_ref().and_then(|id| self.landed.get(id));
         let began = landed.is_some_and(|r| !r.stream_text.trim().is_empty());
-        super::message_render::render_error(ui, ids, &self.palette, &fonts(), *who, why, began, width);
+        super::message_render::render_error(ui, ids, &self.palette, &fonts(), *who, None, why, began, width);
     }
 
     /// The height (in 100% units) of each message well outside the view, `None` for those in it or near it.
@@ -1244,7 +1344,7 @@ mod tests {
     #[test]
     fn a_question_on_an_older_page_is_not_said_again_at_the_end() {
         let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
-        let step = |s| FeedItem { role: "tool", text: "ran a command", timestamp: Some(t(s)), tool_name: None, note: None, mail_peer: None };
+        let step = |s| FeedItem { role: "tool", text: "ran a command", timestamp: Some(t(s)), tool_name: None, model: None, provider: None, note: None, mail_peer: None };
         let told = |items: &[FeedItem]| items.iter().map(|i| i.role.to_string()).collect::<Vec<_>>();
         let said = [crate::runs::Said { id: "a".into(), text: "and this".into(), at: t(60), heard: true }];
         let mut long = vec![step(600), step(900)];
@@ -1264,7 +1364,7 @@ mod tests {
     #[test]
     fn a_stopped_answer_stays_before_the_next_question_and_a_question_asked_again_shows_once() {
         let t = |s: i64| DateTime::<Utc>::from_timestamp(1_800_000_000 + s, 0).unwrap();
-        let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, note: None, mail_peer: None };
+        let item = |role, text, s| FeedItem { role, text, timestamp: Some(t(s)), tool_name: None, model: None, provider: None, note: None, mail_peer: None };
         let told = |items: &[FeedItem]| items.iter().map(|i| format!("{}: {}", i.role, i.text)).collect::<Vec<_>>();
         let half = StoppedAnswer { session: "s".into(), sent_at: t(10), ended_at: t(14), parts: vec!["Once upon".into()] };
         let mut items = vec![

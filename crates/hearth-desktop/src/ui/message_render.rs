@@ -19,6 +19,8 @@ pub(super) const ROLE_STOPPED: &str = "stopped";
 pub(super) const ROLE_AGENT_MAIL_IN: &str = "agent_mail_in";
 /// A cross-agent message sent by this session, shown inline at its timestamp.
 pub(super) const ROLE_AGENT_MAIL_OUT: &str = "agent_mail_out";
+/// Quiet inline divider shown where a conversation switched from one provider to another.
+pub(super) const ROLE_SWITCH: &str = "switch";
 
 /// Peer session metadata attached to an inline cross-agent mail item.
 #[derive(Clone, Copy)]
@@ -32,6 +34,10 @@ pub(super) struct FeedItem<'a> {
     pub text: &'a str,
     pub timestamp: Option<DateTime<Utc>>,
     pub tool_name: Option<&'a str>,
+    /// The model that produced (or was asked for) this specific message, when the transcript recorded one.
+    pub model: Option<&'a str>,
+    /// The provider that produced (or was asked for) this specific message, when known per turn.
+    pub provider: Option<Provider>,
     /// Said beside "You" or a peer agent: delivery / read state.
     pub note: Option<&'a str>,
     pub mail_peer: Option<MailPeer<'a>>,
@@ -180,6 +186,21 @@ pub(super) fn render_feed_items(
                 }
                 i += 1;
             }
+            ROLE_SWITCH => {
+                let row = ui.row(
+                    list,
+                    Style::new()
+                        .w(Len::Fill(1.0))
+                        .h(Len::Px(26.0))
+                        .pad(6.0, 2.0, 6.0, 2.0)
+                        .gap(10.0)
+                        .cross(Align::Center),
+                );
+                ui.column(row, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+                ui.text(row, Label::new(items[i].text, f.sans_med, TEXT_SECONDARY, p.muted), Style::new());
+                ui.column(row, Style::new().w(Len::Fill(1.0)).h(Len::Px(1.0)).fill(p.line));
+                i += 1;
+            }
             ROLE_STOPPED => {
                 let line = Label::new("Stopped", f.sans_med, TEXT_SECONDARY, p.muted);
                 ui.text(list, line, Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)).pad(4.0, 0.0, 4.0, 0.0));
@@ -187,7 +208,14 @@ pub(super) fn render_feed_items(
             }
             ROLE_ERROR => {
                 let began = i > 0 && items[i - 1].role == "assistant";
-                render_error(ui, ids, p, f, prov, items[i].text, began, feed_inner_w);
+                let err_model = items[i]
+                    .model
+                    .or_else(|| (i > 0 && items[i - 1].role == "user").then(|| items[i - 1].model).flatten());
+                let err_prov = items[i]
+                    .provider
+                    .or_else(|| (i > 0 && items[i - 1].role == "user").then(|| items[i - 1].provider).flatten())
+                    .unwrap_or(prov);
+                render_error(ui, ids, p, f, err_prov, err_model, items[i].text, began, feed_inner_w);
                 i += 1;
             }
             "thinking" => {
@@ -219,8 +247,12 @@ pub(super) fn render_feed_items(
 
 /// Why a message got no answer, or only a part of one, where the answer would be.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme::Fonts, who: Provider, why: &str, began: bool, width: f32) {
-    let title = format!("{} {}", provider_display_short(who), if began { "stopped before the end" } else { "did not answer" });
+pub(super) fn render_error(ui: &mut Ui, ids: &Ids, p: &Palette, f: &crate::theme::Fonts, who: Provider, model: Option<&str>, why: &str, began: bool, width: f32) {
+    let verb = if began { "stopped before the end" } else { "did not answer" };
+    let title = match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => format!("{} \u{b7} {} {verb}", provider_display_short(who), truncate_clean(&crate::run_menus::model_display_name(m), 36)),
+        None => format!("{} {verb}", provider_display_short(who)),
+    };
     let card = ui.column(ids.insp_messages_list, Style::new().w(Len::Fill(1.0)).pad(14.0, 11.0, 14.0, 11.0).gap(4.0).radius(RADII.card).fill(p.red_bg));
     ui.set_name(card, &format!("{title}. {why}"));
     ui.text(card, Label::new(&title, f.sans_semi, TEXT_UI, p.red).ellipsis(Ellipsis::End), Style::new().w(Len::Fill(1.0)).h(Len::Px(20.0)));
@@ -635,16 +667,23 @@ fn render_single_message(
                     .cross(Align::Center)
                     .gap(8.0),
             );
+            let msg_prov = item.provider.unwrap_or(prov);
             ui.custom(
                 mhead,
                 Rc::new(move |c: &mut dyn Canvas, r: Rect| {
-                    draw_provider_logo(c, r, prov);
+                    draw_provider_logo(c, r, msg_prov);
                 }),
                 Style::new().size(16.0, 16.0),
             );
+            let item_model = item
+                .model
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(|m| truncate_clean(&crate::run_menus::model_display_name(m), 36));
+            let heading = item_model.as_deref().unwrap_or(model_short);
             ui.text(
                 mhead,
-                Label::new(model_short, f.sans_semi, TEXT_UI, p.ink),
+                Label::new(heading, f.sans_semi, TEXT_UI, p.ink),
                 Style::new().w(Len::Fill(1.0)),
             );
             let b_copy = ui.button(
@@ -967,9 +1006,9 @@ mod tests {
     #[test]
     fn tool_group_summary_collapses_duplicate_and_distinct_tools() {
         let items = vec![
-            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
-            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command"), note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "Tool: read_file", timestamp: None, tool_name: Some("read_file"), model: None, provider: None, note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "cargo test", timestamp: None, tool_name: Some("run_command"), model: None, provider: None, note: None, mail_peer: None },
+            FeedItem { role: "tool", text: "cargo build", timestamp: None, tool_name: Some("run_command"), model: None, provider: None, note: None, mail_peer: None },
         ];
         assert_eq!(
             summarize_tool_group(&items),
@@ -983,10 +1022,10 @@ mod tests {
             role: "tool",
             text: "Tool: run_command",
             timestamp: None,
-            tool_name: Some("run_command"), note: None, mail_peer: None,
+            tool_name: Some("run_command"), model: None, provider: None, note: None, mail_peer: None,
         }];
         assert_eq!(summarize_tool_group(&items), "1 tool · run_command");
-        let named = FeedItem { role: "tool", text: "read_file · main.rs", timestamp: None, tool_name: Some("read_file"), note: None, mail_peer: None };
+        let named = FeedItem { role: "tool", text: "read_file · main.rs", timestamp: None, tool_name: Some("read_file"), model: None, provider: None, note: None, mail_peer: None };
         assert_eq!(summarize_tool_group(&[named]), "1 tool · read_file main.rs");
     }
 
@@ -995,7 +1034,7 @@ mod tests {
         let names = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
         let items: Vec<FeedItem<'_>> = names
             .iter()
-            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n), note: None, mail_peer: None })
+            .map(|n| FeedItem { role: "tool", text: n, timestamp: None, tool_name: Some(n), model: None, provider: None, note: None, mail_peer: None })
             .collect();
         assert_eq!(
             summarize_tool_group(&items),
@@ -1005,7 +1044,7 @@ mod tests {
 
     #[test]
     fn an_opened_group_lists_every_call_and_the_last_of_very_many() {
-        let call = |text, name| FeedItem { role: "tool", text, timestamp: None, tool_name: Some(name), note: None, mail_peer: None };
+        let call = |text, name| FeedItem { role: "tool", text, timestamp: None, tool_name: Some(name), model: None, provider: None, note: None, mail_peer: None };
         let items = [call("read_file · a.rs", "read_file"), call("Tool: grep", "grep"), call("run_command · Check git status", "run_command")];
         assert_eq!(tool_group_lines(&items, 40), ["read_file · a.rs", "grep", "run_command · Check git status"]);
         assert_eq!(tool_group_lines(&items, 2), ["grep", "run_command · Check git status"]);

@@ -159,6 +159,181 @@ fn selecting_session_updates_inspector_target_and_handoff_label() {
 }
 
 #[test]
+fn api_chat_providers_need_no_folder_and_worktrees_resolve_to_main_project() {
+    let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
+    state.selected_session_id = None;
+    state.selected_repo = None;
+    state.draft_provider = Provider::OpenRouter;
+    state.sync_draft_provider_ui(&mut ui, &mut ids);
+    state.refresh_inspector(&mut ui, &mut ids);
+    assert!(!state.needs_folder());
+    assert_eq!(state.active_repo_for_new_session(), ("general".to_string(), None));
+    assert_eq!(ui.nodes[ids.insp_target_label].text(), "New chat with OpenRouter");
+    assert_eq!(ui.nodes[ids.insp_repo_badge].text(), "General chat");
+    assert!(!ui.nodes[ids.btn_folder].visible);
+    assert!(!ui.nodes[ids.btn_own_worktree].visible);
+
+    // Starting a local-agent session from a git worktree resolves back to its main repository, not the worktree name.
+    let root = std::env::temp_dir().join(format!("hearth-wt-nav-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let main_repo = root.join("parrots");
+    let wt = root.join("env2-a6ec60");
+    std::fs::create_dir_all(&main_repo).unwrap();
+    let g = |args: &[&str]| hearth_core::git::git(&main_repo, args).unwrap();
+    g(&["init", "-q", "-b", "main"]);
+    g(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+    g(&["worktree", "add", "-q", "-b", "claude/env2", wt.to_str().unwrap()]);
+    state.draft_provider = Provider::Anthropic;
+    state.draft_folder = Some(wt);
+    let (repo_name, dir) = state.active_repo_for_new_session();
+    assert_eq!(repo_name, "parrots");
+    assert_eq!(
+        dir.as_deref().map(hearth_core::path_key::canonical_path),
+        Some(hearth_core::path_key::canonical_path(&main_repo))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn each_turn_shows_its_own_model_when_the_model_changed_mid_session() {
+    let root = std::env::temp_dir().join(format!("hearth-multi-model-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let transcript = root.join("openrouter-multi.jsonl");
+    let lines = [
+        r#"{"role":"user","content":"hola","timestamp":"2026-12-30T14:29:08Z","model":"deepseek/deepseek-v4.1-flash","repo":"general"}"#,
+        r#"{"role":"error","content":"OpenRouter says: credit needed (error 402)","timestamp":"2026-12-30T14:29:09Z","repo":"general"}"#,
+        r#"{"role":"user","content":"2+3?","timestamp":"2026-12-30T14:32:15Z","model":"recursive/flint-v1.1:free","repo":"general"}"#,
+        r#"{"role":"assistant","content":"2+3=5","timestamp":"2026-12-30T14:32:22Z","model":"recursive/flint-v1.1:free","repo":"general"}"#,
+        r#"{"role":"user","content":"hola","timestamp":"2026-12-30T14:38:22Z","model":"nvidia/nemotron-3.5-super-vl:free","repo":"general"}"#,
+        r#"{"role":"assistant","content":"Hola!","timestamp":"2026-12-30T14:38:24Z","model":"nvidia/nemotron-3.5-super-vl:free","repo":"general"}"#,
+    ];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+
+    let mut snap = multi_repo_snapshot();
+    let mut sess = make_session(
+        "openrouter-multi",
+        Provider::OpenRouter,
+        "general",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "hola",
+        "Hola!",
+        SessionStatus::Idle,
+        1,
+    );
+    sess.source_path = Some(transcript.clone());
+    snap.all_sessions.push(sess);
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    state.thumb_sync_mode = true;
+    state.select_session(&mut ui, &mut ids, "openrouter-multi".into());
+
+    fn collect_texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
+        let t = ui.nodes[id].text();
+        if !t.is_empty() {
+            out.push(t.to_string());
+        }
+        for &c in &ui.nodes[id].children {
+            collect_texts(ui, c, out);
+        }
+    }
+    let mut texts = Vec::new();
+    collect_texts(&ui, ids.insp_messages_list, &mut texts);
+    assert!(texts.iter().any(|t| t.contains("deepseek-v4.1-flash") && t.contains("did not answer")), "expected failed turn to name deepseek: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("flint-v1.1")), "expected earlier reply to keep flint model: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("nemotron-3.5-super-vl")), "expected latest reply to name nemotron: {texts:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cross_project_agent_mail_renders_inline_with_peer_jump_and_in_chat_view() {
+    let root = std::env::temp_dir().join(format!("hearth-cross-mail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let paths = hearth_core::HearthPaths {
+        agy_brain_dir: root.join("agy"),
+        claude_projects_dir: root.join("claude"),
+        hearth_state_dir: root.join("hearth"),
+        code_roots: Vec::new(),
+    };
+    let db = hearth_core::HearthDb::open(&paths).unwrap();
+    let now = chrono::Utc::now();
+
+    // Session A in "hearth" sends a cross-project message to Session B in "hyperpane", and B replies back.
+    db.send_agent_message_as(
+        hearth_core::mailbox::NewMessage {
+            from_provider: Some(Provider::Anthropic),
+            from_session_id: Some("claude-hearth-1".into()),
+            to_provider: Some(Provider::Google),
+            to_session_id: "agy-hyperpane-1".into(),
+            repo: Some("hyperpane".into()),
+            body: "Pin moved to 39b9b09e, CI green?".into(),
+            needs_action: Default::default(),
+        },
+        hearth_core::mailbox::SenderCheck::Checked,
+        now - chrono::Duration::seconds(20),
+    )
+    .unwrap();
+    db.send_agent_message_as(
+        hearth_core::mailbox::NewMessage {
+            from_provider: Some(Provider::Google),
+            from_session_id: Some("agy-hyperpane-1".into()),
+            to_provider: Some(Provider::Anthropic),
+            to_session_id: "claude-hearth-1".into(),
+            repo: Some("hearth".into()),
+            body: "All 4 checks passed on dc0645cb.".into(),
+            needs_action: Default::default(),
+        },
+        hearth_core::mailbox::SenderCheck::Checked,
+        now - chrono::Duration::seconds(10),
+    )
+    .unwrap();
+
+    let mut snap = multi_repo_snapshot();
+    let s_hearth = make_session("claude-hearth-1", Provider::Anthropic, "hearth", "claude-sonnet-4-6", "Ship v0.1.0", "Working on it", SessionStatus::Idle, 1);
+    let s_hp = make_session("agy-hyperpane-1", Provider::Google, "hyperpane", "Gemini 4 Neon", "Check CI", "Checking CI", SessionStatus::Idle, 1);
+    snap.all_sessions.push(s_hearth);
+    snap.all_sessions.push(s_hp);
+
+    let (mut ui, mut ids, mut state) = build(snap);
+    state.chat.db = Some(hearth_core::HearthDb::open(&paths).unwrap());
+    state.agent_mail = db.recent_agent_mail(now - chrono::Duration::hours(1), 50).unwrap();
+    state.select_session(&mut ui, &mut ids, "claude-hearth-1".into());
+
+    fn collect_texts(ui: &Ui, id: Id, out: &mut Vec<String>) {
+        let t = ui.nodes[id].text();
+        if !t.is_empty() {
+            out.push(t.to_string());
+        }
+        for &c in &ui.nodes[id].children {
+            collect_texts(ui, c, out);
+        }
+    }
+    let mut texts = Vec::new();
+    collect_texts(&ui, ids.insp_messages_list, &mut texts);
+    assert!(texts.iter().any(|t| t.contains("Pin moved to 39b9b09e")), "missing outgoing cross-project mail: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("All 4 checks passed on dc0645cb")), "missing incoming cross-project reply: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("hyperpane")), "peer project name should be shown: {texts:?}");
+    // Peer link buttons point straight to hyperpane's session.
+    assert!(ids.mail_session_buttons.iter().any(|(_, sid)| sid == "agy-hyperpane-1"), "expected clickable jump to hyperpane session");
+
+    // Switching to hyperpane's session shows the reverse perspective and clickable link back to hearth.
+    state.select_session(&mut ui, &mut ids, "agy-hyperpane-1".into());
+    texts.clear();
+    collect_texts(&ui, ids.insp_messages_list, &mut texts);
+    assert!(texts.iter().any(|t| t.contains("Pin moved to 39b9b09e")), "missing incoming mail on hyperpane side: {texts:?}");
+    assert!(ids.mail_session_buttons.iter().any(|(_, sid)| sid == "claude-hearth-1"), "expected clickable jump back to hearth session");
+
+    // Agent Chat view also lists the cross-project conversation cleanly.
+    state.switch_view(&mut ui, &mut ids, ViewMode::Chat);
+    let mut chat_texts = Vec::new();
+    collect_texts(&ui, ids.chat.log, &mut chat_texts);
+    assert!(chat_texts.iter().any(|t| t.contains("Pin moved to 39b9b09e") || t.contains("All 4 checks passed")), "expected cross-project thread in Agent Chat: {chat_texts:?}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn jump_to_most_urgent_opens_the_live_session_and_leaves_the_repo_filter() {
     let (mut ui, mut ids, mut state) = build(multi_repo_snapshot());
     assert_eq!(ui.nodes[ids.titlebar.running_text].text(), "2 running");

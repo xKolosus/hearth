@@ -555,6 +555,9 @@ impl HearthApp {
             self.handle_new_session(ui, self.state.draft_provider);
             return;
         };
+        if self.try_send_switched(ui, &sel, &raw_prompt, &attachments) {
+            return;
+        }
         ui.set_field_text(self.ids.composer, "");
         self.state.clear_attachments(ui, &mut self.ids);
 
@@ -868,6 +871,9 @@ impl HearthApp {
     }
 
     fn use_folder(&mut self, ui: &mut Ui, folder: PathBuf, then_send: bool) {
+        if self.continue_switch_with_folder(ui, folder.clone(), then_send) {
+            return;
+        }
         self.state.set_repo_filter(ui, &mut self.ids, None);
         if let Some(name) = folder.file_name() {
             self.keep_project(ui, &name.to_string_lossy());
@@ -1044,9 +1050,13 @@ impl HearthApp {
         self.state.pickers.show_items(ui, i, items, chosen);
     }
 
-    /// A model of another provider was picked: the new session is that provider's.
+    /// A model of another provider was picked: the new session (or next turn of the open one) is that provider's.
     pub(crate) fn pick_provider(&mut self, ui: &mut Ui, item: usize) {
         let Some((provider, choice)) = self.run_picker.picked_there(item) else { return };
+        if self.state.selected_session().is_some() {
+            self.pick_provider_for_session(ui, provider, choice);
+            return;
+        }
         // A draft is only kept in memory: nothing to fail.
         let _ = self.run_choices.edited(None, &crate::run_choices::PickerTarget::NewSession(provider), choice, None);
         self.state.draft_provider = provider;
