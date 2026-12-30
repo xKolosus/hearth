@@ -150,7 +150,7 @@ pub enum Request {
         route: Option<DeliveryRoute>,
     },
     /// Marks these of `session`'s messages read: the ones a digest delivered, not the ones it only counted. `route`
-    /// is the hook that showed the digest.
+    /// is the hook that showed the digest. With `tell`, the answer is `Marked`: another hook may have been first.
     MarkRead {
         session: String,
         ids: Vec<i64>,
@@ -158,6 +158,8 @@ pub enum Request {
         key: Option<SessionKey>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<DeliveryRoute>,
+        #[serde(default)]
+        tell: bool,
     },
     /// What `session` sent, newest first, with read times.
     Outbox { session: String, limit: u32 },
@@ -271,6 +273,8 @@ pub enum Response {
     Released { id: SlotId, state: SlotState },
     Status { status: StatusView },
     Sent { id: i64 },
+    /// The messages this `MarkRead` marked: those that were read before are left out.
+    Marked { ids: Vec<i64> },
     Registered { key: SessionKey },
     /// The session key shown is not (or no longer) serve's, e.g. after serve restarted: register again.
     KeyRefused { message: String },

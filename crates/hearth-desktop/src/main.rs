@@ -1322,5 +1322,6 @@ fn main() {
     };
     let code = platform::run(opts, ui, bar, Box::new(app));
     hearth_core::sign_in::stop_waiting();
+    phone_screen::end_all();
     std::process::exit(code);
 }

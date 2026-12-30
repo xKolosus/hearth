@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, Utc};
 use hearth_core::anvil::{keep_limit, SlotState};
+use hearth_core::serve::Response;
 use std::collections::{BTreeMap, VecDeque};
 
 const MAX_RELEASED: usize = 64;
@@ -65,6 +66,16 @@ impl HeldSlots {
                 hold.taken_at = now;
                 hold.keep_until = now + keep_limit(hold.expected_secs);
             }
+        }
+    }
+
+    /// What serve said to a renewal. Only its own no ends the hold: one that could not be asked, such as while it starts
+    /// again, still has the slot, and is asked again at the next turn.
+    pub fn heard(&mut self, id: u64, answer: &Result<Response, String>, now: DateTime<Utc>) {
+        match answer {
+            Ok(Response::Slot { view, .. }) if view.slot.state == SlotState::Running => self.mark_running(id, now),
+            Ok(Response::Slot { .. }) | Err(_) => {}
+            Ok(_) => self.forget(id),
         }
     }
 
@@ -135,6 +146,17 @@ mod tests {
 
     fn t(mins: i64) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 12, 14, 9, 0, 0).unwrap() + Duration::minutes(mins)
+    }
+
+    #[test]
+    fn a_renewal_that_did_not_reach_serve_keeps_the_slot() {
+        let now = Utc::now();
+        let mut held = HeldSlots::default();
+        held.take(7, "s".into(), None, now);
+        held.heard(7, &Err("serve is starting again".into()), now);
+        assert!(held.holds(7), "it can still be released");
+        held.heard(7, &Ok(Response::Error { message: "no such slot".into() }), now);
+        assert!(!held.holds(7));
     }
 
     #[test]

@@ -69,14 +69,15 @@ fn agents_names_live_sessions_states_ids_and_the_more_line() {
     assert_eq!(snap.all_sessions.len(), 2);
     let (t, err) = call_tool(&fix.paths, "hearth_agents", json!({}));
     assert!(!err, "{t}");
-    assert!(t.starts_with("Live sessions (2); write to NAME or ID:"), "{t}");
+    assert!(t.starts_with("Live sessions (1); write to NAME or ID:\n- ") && t.contains("\nClosed (1); mail waits until they run again:\n- "), "{t}");
     let lines: Vec<&str> = t.lines().filter(|l| l.starts_with("- ")).collect();
     assert_eq!(lines.len(), 2, "{t}");
-    for id in ["agy-1111-aaaa", "cl-9999-zzzz"] {
+    // The Claude one is in the middle of a tool: at work, though no registry lists it.
+    for (id, state) in [("agy-1111-aaaa", "| closed |"), ("cl-9999-zzzz", "| busy |")] {
         let l = lines.iter().find(|l| l.contains(id)).unwrap_or_else(|| panic!("{id} in {t}"));
         let name = l[2..].split(" | ").next().unwrap();
         assert!(name.starts_with("parrots"), "name from repo and title: {l}");
-        assert!(l.contains("| closed |"), "no live process known: {l}");
+        assert!(l.contains(state), "{l}");
     }
     assert!(lines.iter().any(|l| l.contains("| claude |")) && lines.iter().any(|l| l.contains("| agy |")), "{t}");
     let (t, err) = call_tool(&fix.paths, "hearth_agents", json!({"limit": 1}));
@@ -92,7 +93,7 @@ fn agents_names_live_sessions_states_ids_and_the_more_line() {
     std::fs::write(dir.join("cl-0000-prnt.jsonl"), line).unwrap();
     hearth_core::build_snapshot(&fix.paths);
     let (t, err) = call_tool(&fix.paths, "hearth_agents", json!({}));
-    assert!(!err && t.starts_with("Live sessions (2)") && !t.contains("cl-0000-prnt"), "{t}");
+    assert!(!err && t.contains("Closed (1)") && !t.contains("cl-0000-prnt"), "{t}");
     assert!(t.ends_with("Not listed: 1 closed short run(s) (`hearth agents --all`)."), "{t}");
 }
 

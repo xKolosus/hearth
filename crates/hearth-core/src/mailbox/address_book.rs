@@ -2,7 +2,7 @@
 //! and Cosmin can write to a name instead of a UUID. Pure: built from the snapshot's sessions.
 
 use super::access::is_person;
-use crate::model::{LiveStatus, Provider, SessionLifecycle, SessionRecord};
+use crate::model::{LiveStatus, Provider, SessionLifecycle, SessionRecord, SessionStatus};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -27,8 +27,22 @@ pub struct AgentEntry {
     /// The process's state from the agent's live registry; `None` when no live process is known (closed, or
     /// archived in the agent's own app). Mail to a closed session waits until it runs again.
     pub live: Option<LiveStatus>,
+    /// It answers or runs a tool now, by its own transcript: the only sign of one that another app runs (Antigravity in
+    /// T3 Code, say).
+    pub working: bool,
     /// One prompt, over within two minutes, some time ago, and no process: lists fold these away. Its name still resolves.
     pub short_run: bool,
+}
+
+impl AgentEntry {
+    /// What is known of it now: busy or idle by the agent's live registry, busy too when its transcript says it works.
+    pub fn state(&self) -> Option<LiveStatus> {
+        self.live.or_else(|| self.working.then_some(LiveStatus::Busy))
+    }
+}
+
+fn is_working(s: &SessionRecord) -> bool {
+    matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_))
 }
 
 fn is_short_run(s: &SessionRecord, now: DateTime<Utc>) -> bool {
@@ -37,7 +51,7 @@ fn is_short_run(s: &SessionRecord, now: DateTime<Utc>) -> bool {
     s.live.is_none() && !s.status.is_active() && s.turn_count <= 1 && over_soon && long_ago
 }
 
-/// Sessions worth writing to (active now or within a day), those with a live process first, then newest first,
+/// Sessions worth writing to (active now or within a day), those with a live process or at work first, then newest first,
 /// each with a unique short name. Subagents and archived sessions have no mailbox worth writing to.
 pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<AgentEntry> {
     let mut live: Vec<&SessionRecord> = sessions
@@ -45,7 +59,8 @@ pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<Agent
         .filter(|s| !s.is_subagent)
         .filter(|s| matches!(s.lifecycle(now), SessionLifecycle::Live | SessionLifecycle::Fresh))
         .collect();
-    live.sort_by(|a, b| b.live.is_some().cmp(&a.live.is_some()).then_with(|| b.updated_at.cmp(&a.updated_at)));
+    let runs = |s: &SessionRecord| s.live.is_some() || is_working(s);
+    live.sort_by(|a, b| runs(b).cmp(&runs(a)).then_with(|| b.updated_at.cmp(&a.updated_at)));
     let names: Vec<String> = live.iter().map(|s| base_name(&s.repo, &s.title, &s.id)).collect();
     let mut uses: HashMap<&str, usize> = HashMap::new();
     for n in &names {
@@ -61,6 +76,7 @@ pub fn address_book(sessions: &[SessionRecord], now: DateTime<Utc>) -> Vec<Agent
             title: s.title.clone(),
             updated_at: s.updated_at,
             live: s.live.as_ref().map(|l| l.status),
+            working: is_working(s),
             short_run: is_short_run(s, now),
         })
         .collect()
@@ -262,6 +278,17 @@ mod tests {
         let book = address_book(&[closed, running], now());
         let order: Vec<(&str, Option<LiveStatus>)> = book.iter().map(|e| (e.id.as_str(), e.live)).collect();
         assert_eq!(order, vec![("r-1", Some(LiveStatus::Idle)), ("c-1", None)]);
+    }
+
+    #[test]
+    fn a_session_at_work_is_busy_without_a_registry_that_says_so() {
+        let mut works = rec("w-1", "hearth", "lead", 2);
+        works.status = SessionStatus::ToolUse("Edit".into());
+        let mut waits = rec("q-1", "hearth", "other", 1);
+        waits.status = SessionStatus::Waiting;
+        let book = address_book(&[waits, works], now());
+        let states: Vec<_> = book.iter().map(|e| (e.id.as_str(), e.state())).collect();
+        assert_eq!(states, [("w-1", Some(LiveStatus::Busy)), ("q-1", None)]);
     }
 
     #[test]

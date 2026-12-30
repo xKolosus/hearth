@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 
 const DEFAULT_LIMIT: usize = 20;
 const DEFAULT_AGENTS_LIMIT: usize = 10;
+const DEFAULT_CLOSED_AGENTS: usize = 3;
 const DEFAULT_FINISHED_SLOTS: usize = 3;
 const MAX_LIMIT: usize = 200;
 
@@ -326,14 +327,14 @@ fn quota(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, Strin
 /// The agy sessions agy itself has open: an agy process holds the conversation's presence lock (the sign the resume
 /// guard trusts first; see `session_guard::agy_presence_lock`). Asked per conversation of the file, no process list.
 fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
-    let agy = book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
+    let agy = book.iter().filter(|e| e.state().is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
     session_guard::agy_open_ids(paths, agy, &SystemSessionProbe)
 }
 
 /// As `hearth agents`: busy or idle from Claude's live registry; `open` when agy has the session open; `closed` when
 /// the provider's own sign says no process holds it; `-` for providers that give no such sign.
 fn state_label(e: &AgentEntry, open: &HashSet<String>) -> &'static str {
-    match e.live {
+    match e.state() {
         Some(LiveStatus::Busy) => "busy",
         Some(LiveStatus::Idle) => "idle",
         None if open.contains(&e.id) => "open",
@@ -343,33 +344,40 @@ fn state_label(e: &AgentEntry, open: &HashSet<String>) -> &'static str {
 }
 
 fn agents(paths: &HearthPaths, args: &Map<String, Value>) -> Result<String, String> {
-    let max = opt_limit(args)?.unwrap_or(DEFAULT_AGENTS_LIMIT);
+    let limit = opt_limit(args)?;
     let now = Utc::now();
     let me = crate::identity::current();
     let book = load_fast_snapshot(paths).map(|s| address_book(&s.all_sessions, now)).unwrap_or_default();
-    if book.is_empty() {
-        return Ok("No live sessions (active in the last day). `hearth serve` keeps the list fresh.".to_string());
-    }
     let open = agy_open_ids(paths, &book);
-    // Closed ones of one quick prompt (`claude --print` calls) are only counted: nobody is there to write to.
-    let (short, book): (Vec<_>, Vec<_>) = book.into_iter().partition(|e| e.short_run && state_label(e, &open) == "closed");
-    let mut out = format!("Live sessions ({}); write to NAME or ID:\n", book.len());
-    for e in book.iter().take(max) {
-        let last = e.updated_at.map_or("-".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
-        let you = if me.as_deref() == Some(e.id.as_str()) { " (you)" } else { "" };
-        let _ = writeln!(
-            out,
-            "- {}{you} | {} | {} | {} | last {last} | {}",
-            e.name,
-            e.provider.cli_name(),
-            state_label(e, &open),
-            e.id,
-            clip(&e.title, 50)
-        );
+    Ok(format_agents(book, &open, me.as_deref(), limit, now))
+}
+
+/// The live ones, then the newest few closed ones under their own heading: as many as `limit` leaves room for.
+fn format_agents(book: Vec<AgentEntry>, open: &HashSet<String>, me: Option<&str>, limit: Option<usize>, now: DateTime<Utc>) -> String {
+    if book.is_empty() {
+        return "No live sessions (active in the last day). `hearth serve` keeps the list fresh.".to_string();
     }
-    out.push_str(&more(book.len(), max));
+    let max = limit.unwrap_or(DEFAULT_AGENTS_LIMIT);
+    let (closed, live): (Vec<_>, Vec<_>) = book.into_iter().partition(|e| state_label(e, open) == "closed");
+    // Closed ones of one quick prompt (`claude --print` calls) are only counted: nobody is there to write to.
+    let (short, closed): (Vec<_>, Vec<_>) = closed.into_iter().partition(|e| e.short_run);
+    let line = |e: &AgentEntry| {
+        let last = e.updated_at.map_or("-".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
+        let you = if me == Some(e.id.as_str()) { " (you)" } else { "" };
+        let (provider, state) = (e.provider.cli_name(), state_label(e, open));
+        format!("- {}{you} | {provider} | {state} | {} | last {last} | {}\n", e.name, e.id, clip(&e.title, 50))
+    };
+    let mut out = format!("Live sessions ({}); write to NAME or ID:\n", live.len());
+    out.extend(live.iter().take(max).map(line));
+    out.push_str(&more(live.len(), max));
+    if !closed.is_empty() {
+        let room = max.saturating_sub(live.len()).min(if limit.is_some() { max } else { DEFAULT_CLOSED_AGENTS });
+        let _ = writeln!(out, "Closed ({}); mail waits until they run again:", closed.len());
+        out.extend(closed.iter().take(room).map(line));
+        out.push_str(&more(closed.len(), room));
+    }
     if !short.is_empty() {
         let _ = writeln!(out, "Not listed: {} closed short run(s) (`hearth agents --all`).", short.len());
     }
-    Ok(out.trim_end().to_string())
+    out.trim_end().to_string()
 }

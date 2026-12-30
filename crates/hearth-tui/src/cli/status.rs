@@ -1,10 +1,11 @@
 use crate::follow::current_snapshot;
 use crate::machine_lock::machine_lock;
-use crate::state::{active_claim_overlaps, needs_attention, session_urgency};
+use crate::state::{active_claim_overlaps, session_urgency, waits_for_person};
 use chrono::{DateTime, Utc};
 use hearth_core::{
-    detect_overlaps, discover_repos, fmt_bytes, fmt_duration, fmt_relative, fmt_tokens,
-    fmt_turn_secs, probe_diagnostics, updates, CliLogin, HearthConfig, HearthEngine,
+    counting_windows, detect_overlaps, discover_repos, fmt_bytes, fmt_duration, fmt_relative, fmt_tokens,
+    fmt_turn_secs, probe_diagnostics, updates, used_up, used_up_words, CliLogin, HearthConfig, HearthEngine,
+    Provider, QuotaBucket, SessionStatus,
 };
 use serde_json::json;
 use std::io::Write;
@@ -310,6 +311,8 @@ pub(super) fn cmd_doctor(
     if quota_counts && !quota_fresh {
         warnings.push("cached Google quota missing or stale (>1h)".into());
     }
+    let spent = if quota_counts { used_up_groups(&cached_quota, now) } else { Vec::new() };
+    warnings.extend(spent.iter().map(|b| format!("{}: {}", b.group, used_up_words(b, now))));
     let healthy = warnings.is_empty();
 
     if json_mode {
@@ -372,6 +375,11 @@ pub(super) fn cmd_doctor(
                 "updated_at": quota_updated_at.map(|t| t.to_rfc3339()),
                 "age_secs": quota_age_secs,
                 "fresh": quota_fresh,
+                "used_up": spent.iter().map(|b| json!({
+                    "group": b.group,
+                    "window": b.window,
+                    "resets_at": b.reset_time.map(|t| t.to_rfc3339()),
+                })).collect::<Vec<_>>(),
             },
         });
         writeln!(
@@ -528,6 +536,9 @@ pub(super) fn cmd_doctor(
         )
         .map_err(|e| e.to_string())?;
     }
+    for b in &spent {
+        writeln!(out, "  [WARN] google quota   : {}: {}", b.group, used_up_words(b, now)).map_err(|e| e.to_string())?;
+    }
     if let Some(v) = update {
         writeln!(out, "  [INFO] update         : Hearth {} is out: {}", updates::version_text(v), updates::release_url(v))
             .map_err(|e| e.to_string())?;
@@ -544,6 +555,18 @@ pub(super) fn cmd_doctor(
     .map_err(|e| e.to_string())
 }
 
+/// The groups of Google's models with nothing left, each by the window that stops it: Gemini can go on while Claude and
+/// GPT there cannot.
+fn used_up_groups(quota: &[QuotaBucket], now: DateTime<Utc>) -> Vec<QuotaBucket> {
+    let groups: std::collections::BTreeSet<&str> =
+        quota.iter().filter(|b| b.provider == Provider::Google).map(|b| b.group.as_str()).collect();
+    let of = |group: &str| {
+        let own: Vec<QuotaBucket> = quota.iter().filter(|b| b.provider == Provider::Google && b.group == group).cloned().collect();
+        used_up(&counting_windows(&own, |_| None, now), Provider::Google).cloned()
+    };
+    groups.into_iter().filter_map(of).collect()
+}
+
 pub(super) fn cmd_triage(
     engine: &HearthEngine,
     demo: bool,
@@ -555,11 +578,9 @@ pub(super) fn cmd_triage(
     } else {
         current_snapshot(engine)
     };
-    let mut urgent: Vec<_> = snap
-        .sessions
-        .iter()
-        .filter(|s| needs_attention(&s.status))
-        .collect();
+    let now = Utc::now();
+    let mut urgent: Vec<_> = snap.sessions.iter().filter(|s| waits_for_person(s, now)).collect();
+    let working = snap.sessions.iter().filter(|s| matches!(s.status, SessionStatus::Answering | SessionStatus::ToolUse(_))).count();
     urgent.sort_by(|a, b| {
         session_urgency(&b.status)
             .cmp(&session_urgency(&a.status))
@@ -585,6 +606,7 @@ pub(super) fn cmd_triage(
         let payload = json!({
             "needs_attention": needs_any,
             "sessions": urgent,
+            "working": working,
             "claim_overlaps": overlap_json,
             "build_lock": snap.build_lock,
         });
@@ -597,10 +619,9 @@ pub(super) fn cmd_triage(
         return Ok(());
     }
 
-    let now = Utc::now();
     writeln!(
         out,
-        "HEARTH TRIAGE · {} attention session(s) · {} claim overlap(s) · lock {}",
+        "HEARTH TRIAGE · {} attention session(s) · {working} working · {} claim overlap(s) · lock {}",
         urgent.len(),
         overlaps.len(),
         if snap.build_lock.is_some() || machine_lock(&engine.paths.raw).is_held() {

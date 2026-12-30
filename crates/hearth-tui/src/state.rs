@@ -1,3 +1,4 @@
+use chrono::{DateTime, Duration, Utc};
 use hearth_core::{areas_overlap, ActiveClaim, Provider, Session, SessionStatus, Snapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,20 @@ pub fn session_urgency(status: &SessionStatus) -> u8 {
         SessionStatus::Answering => 1,
         SessionStatus::Idle => 0,
     }
+}
+
+/// An error older than this is history: nobody is going to act on it.
+const ERROR_SHOWN_HOURS: i64 = 24;
+
+/// Whether an error is too old to be shown as something to do.
+fn is_old_error(s: &Session, now: DateTime<Utc>) -> bool {
+    matches!(s.status, SessionStatus::Error(_)) && now - s.updated_at > Duration::hours(ERROR_SHOWN_HOURS)
+}
+
+/// Whether a session is stuck until a person looks: it waits for an answer, or failed in the last day. One that works
+/// needs nobody.
+pub fn waits_for_person(s: &Session, now: DateTime<Utc>) -> bool {
+    matches!(s.status, SessionStatus::Waiting | SessionStatus::Error(_)) && !is_old_error(s, now)
 }
 
 /// True for any session needing human or agent attention (not Idle).
@@ -175,13 +190,14 @@ impl TuiState {
     }
 
     /// Jump directly to the highest-urgency session (Error > Waiting > ToolUse > Answering),
-    /// clearing blocking filters if needed. Falls back to Claims tab if only claim overlaps exist.
+    /// clearing blocking filters if needed. An error of days ago is passed over. Falls back to Claims tab if only claim overlaps exist.
     pub fn jump_to_urgent(&mut self) -> bool {
+        let now = Utc::now();
         let best = self
             .snap
             .sessions
             .iter()
-            .filter(|s| needs_attention(&s.status))
+            .filter(|s| needs_attention(&s.status) && !is_old_error(s, now))
             .max_by(|a, b| {
                 session_urgency(&a.status)
                     .cmp(&session_urgency(&b.status))
@@ -404,6 +420,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_waiting_or_newly_failed_session_waits_for_a_person() {
+        let now = Utc::now();
+        let mut s = HearthEngine::demo_snapshot(Vec::new()).sessions[0].clone();
+        let mut waits = |status: SessionStatus, days: i64| {
+            s.status = status;
+            s.updated_at = now - Duration::days(days);
+            waits_for_person(&s, now)
+        };
+        assert!(waits(SessionStatus::Waiting, 0) && waits(SessionStatus::Waiting, 3));
+        assert!(waits(SessionStatus::Error("no".into()), 0) && !waits(SessionStatus::Error("no".into()), 3));
+        assert!(!waits(SessionStatus::ToolUse("Edit".into()), 0) && !waits(SessionStatus::Answering, 0) && !waits(SessionStatus::Idle, 0));
+    }
+
+    #[test]
     fn jump_to_urgent_ranks_priority_clears_filters_and_falls_back_to_claims() {
         let mut st = TuiState::new(HearthEngine::demo_snapshot(Vec::new()));
         st.snap.sessions[0].status = SessionStatus::Answering;
@@ -426,6 +456,13 @@ mod tests {
             Some(st.snap.sessions[3].id.as_str())
         );
         assert!(st.status_line.contains("ERROR"));
+
+        // An error of days ago is history: the one that waits comes first.
+        let failed_at = st.snap.sessions[3].updated_at;
+        st.snap.sessions[3].updated_at = Utc::now() - Duration::days(3);
+        assert!(st.jump_to_urgent());
+        assert!(st.status_line.contains("WAITING"), "{}", st.status_line);
+        st.snap.sessions[3].updated_at = failed_at;
 
         // Without Error, Waiting beats ToolUse and Answering
         st.snap.sessions[3].status = SessionStatus::Idle;

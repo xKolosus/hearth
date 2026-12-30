@@ -237,7 +237,12 @@ fn a_digest_marks_only_what_it_delivered_and_one_message_opens_by_id() {
     };
     let Response::Sent { id: a } = s.handle(Request::Send { message: note("first"), key: None }, t(0)) else { panic!() };
     let Response::Sent { id: b } = s.handle(Request::Send { message: note("second"), key: None }, t(1)) else { panic!() };
-    assert_eq!(s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![a], key: None, route: None }, t(2)), Response::Ok);
+    let Response::Sent { id: c } = s.handle(Request::Send { message: note("third"), key: None }, t(1)) else { panic!() };
+    assert_eq!(s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![a], key: None, route: None, tell: false }, t(2)), Response::Ok);
+    // Two hooks at once: the second is told that it has nothing to show.
+    let mark = || Request::MarkRead { session: "neon-1".into(), ids: vec![a, c], key: None, route: None, tell: true };
+    assert_eq!(s.handle(mark(), t(2)), Response::Marked { ids: vec![c] });
+    assert_eq!(s.handle(mark(), t(2)), Response::Marked { ids: vec![] });
     let Response::Inbox { messages } =
         s.handle(Request::Inbox { session: "neon-1".into(), all: false, mark_read: false, key: None, route: None }, t(3))
     else {
@@ -538,7 +543,7 @@ fn another_sessions_inbox_is_peek_only() {
     let Response::Inbox { messages } = s.handle(peek, t(2)) else { panic!() };
     assert_eq!(messages.len(), 1, "it may look");
     s.handle(Request::Message { id, mark_read: true, key: Some(snoop.clone()), route: None }, t(3));
-    let r = s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![id], key: Some(snoop), route: None }, t(4));
+    let r = s.handle(Request::MarkRead { session: "neon-1".into(), ids: vec![id], key: Some(snoop), route: None, tell: false }, t(4));
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     let Response::Status { status } = s.handle(Request::Status, t(5)) else { panic!() };
     assert_eq!(status.unread, vec![("neon-1".to_string(), 1)], "but nothing was swallowed");

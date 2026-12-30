@@ -410,7 +410,7 @@ pub enum Cmd {
     Agents {
         #[arg(long)]
         json: bool,
-        /// Also the closed ones that were one quick prompt, such as `claude --print` calls.
+        /// Every closed one too, also those of one quick prompt, such as `claude --print` calls.
         #[arg(long)]
         all: bool,
     },

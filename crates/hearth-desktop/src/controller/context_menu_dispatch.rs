@@ -234,7 +234,7 @@ impl HearthApp {
         self.refresh_run_views(ui);
     }
 
-    fn handoff_session_to(
+    pub(super) fn handoff_session_to(
         &mut self,
         ui: &mut Ui,
         session_id: &str,
@@ -244,6 +244,10 @@ impl HearthApp {
         let Some(sel) = self.state.snapshot.find_session(session_id).cloned() else {
             return;
         };
+        let (choice, skip_permissions) = self.run_settings(target_provider, None);
+        if !self.may_hand_off(ui, &sel, target_provider, choice.model.as_deref(), false) {
+            return;
+        }
         let draft = ui.field_text(self.ids.composer).trim().to_string();
         let note = extra_note
             .filter(|n| !n.trim().is_empty())
@@ -257,7 +261,6 @@ impl HearthApp {
             prompt.push_str(&hint);
         }
         let handoff_from = format!("{}:{}", sel.provider.cli_name(), sel.short_id());
-        let (choice, skip_permissions) = self.run_settings(target_provider, None);
         if extra_note.is_none() && !draft.is_empty() {
             ui.set_field_text(self.ids.composer, "");
         }

@@ -14,6 +14,9 @@
 use crate::model::{format_until, Provider, QuotaBucket};
 use chrono::{DateTime, Utc};
 
+/// A window with no more left than this is used up.
+const NOTHING_LEFT: f64 = 0.005;
+
 /// Compact, truthful quota summary for a single provider pill or status line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderQuotaSummary {
@@ -105,6 +108,21 @@ pub fn counting_windows(buckets: &[QuotaBucket], model_of: impl Fn(Provider) -> 
     out
 }
 
+/// The window that stops `provider` now: one it reported with nothing left. Of several, the one that starts over last.
+/// `counting` is what `counting_windows` gives.
+pub fn used_up(counting: &[QuotaBucket], provider: Provider) -> Option<&QuotaBucket> {
+    counting
+        .iter()
+        .filter(|b| b.provider == provider && !is_estimated_bucket(b) && b.remaining_fraction <= NOTHING_LEFT)
+        .max_by_key(|b| b.reset_time)
+}
+
+/// `"week limit used up, resets in 2d 3h"`.
+pub fn used_up_words(bucket: &QuotaBucket, now: DateTime<Utc>) -> String {
+    let resets = bucket.reset_time.map(|t| format!(", resets in {}", format_until(Some(t), now))).unwrap_or_default();
+    format!("{} limit used up{resets}", window_name(bucket))
+}
+
 /// The window with the least left among `buckets`: reported windows first, estimates only when nothing was
 /// reported. Ties keep the first in source order.
 pub fn tightest_window<'a>(buckets: &[&'a QuotaBucket]) -> Option<&'a QuotaBucket> {
@@ -170,7 +188,7 @@ pub fn summarize_provider_quota(
     };
     ProviderQuotaSummary {
         label,
-        is_blocked: !est && frac <= 0.005,
+        is_blocked: !est && frac <= NOTHING_LEFT,
         is_estimate: est,
         remaining_fraction: Some(frac),
         window: Some(tight.window.clone()),
@@ -240,6 +258,28 @@ mod tests {
         // A window that started over counts no more, and no other family speaks for it.
         let over = [of("Gemini Models", "weekly", 0.8, 9), of("Claude & GPT Models", "5h", 0.0, -1)];
         assert_eq!(left(&over, Some("gpt-9")), None);
+    }
+
+    #[test]
+    fn a_used_up_plan_says_which_window_and_until_when() {
+        let now = Utc::now();
+        let of = |group: &str, window: &str, left, minutes| QuotaBucket {
+            group: group.into(),
+            reset_time: Some(now + chrono::Duration::minutes(minutes)),
+            ..bucket(Provider::Google, window, window, window, left, None)
+        };
+        let all = [of("Gemini Models", "5h", 0.0, 61), of("Gemini Models", "weekly", 0.0, 3000), of("Claude & GPT Models", "weekly", 0.4, 3000)];
+        let said = |all: &[QuotaBucket], model: Option<&str>| {
+            let counting = counting_windows(all, |_| model.map(String::from), now);
+            used_up(&counting, Provider::Google).map(|b| used_up_words(b, now))
+        };
+        assert_eq!(said(&all, Some("gemini-9-neon")).as_deref(), Some("week limit used up, resets in 2d 2h"), "the later one");
+        assert_eq!(said(&all, Some("claude-opus-9")), None);
+        assert_eq!(said(&all, None), None, "not known which: one still works");
+        assert_eq!(said(&[of("Gemini Models", "5h", 0.0, -1)], None), None, "it started over since");
+        assert_eq!(said(&[of("Gemini Models", "5h", 0.02, 61)], None), None, "a little is left");
+        let guess = bucket(Provider::Anthropic, "claude-5h", "Claude 5h Est.", "5h", 0.0, None);
+        assert_eq!(used_up(&[guess], Provider::Anthropic), None, "a guess stops nothing");
     }
 
     fn bucket(

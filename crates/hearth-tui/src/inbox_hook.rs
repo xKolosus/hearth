@@ -189,6 +189,15 @@ pub fn cmd_inbox_hook(paths: &HearthPaths, kind: HookArg, stdin: &mut impl Read,
     Ok(())
 }
 
+/// The digest without what another hook of the session, running at the same time, showed first; `None` when that was all.
+fn only_marked(session: &str, unread: &[AgentMessage], digest: Digest, marked: &[i64], now: DateTime<Utc>) -> Option<Digest> {
+    if digest.listed.iter().all(|id| marked.contains(id)) {
+        return Some(digest);
+    }
+    let mine: Vec<AgentMessage> = unread.iter().filter(|m| marked.contains(&m.id)).cloned().collect();
+    build_digest(session, &mine, now)
+}
+
 fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl Write) -> Result<(), String> {
     let session = input.session_id.as_str();
     if session.is_empty() {
@@ -222,12 +231,16 @@ fn deliver(paths: &HearthPaths, kind: HookArg, input: &HookInput, out: &mut impl
         ids: digest.listed.clone(),
         key: None,
         route: Some(kind.route()),
+        tell: true,
     };
-    match Client::connect_or_start(paths)?.call(mark)? {
-        Response::Ok => {}
+    let digest = match Client::connect_or_start(paths)?.call(mark)? {
+        Response::Marked { ids } => only_marked(session, &unread, digest, &ids, Utc::now()),
+        // A serve from before `tell`.
+        Response::Ok => Some(digest),
         Response::Error { message } => return Err(message),
         other => return Err(format!("unexpected reply: {other:?}")),
-    }
+    };
+    let Some(digest) = digest else { return write_empty(kind, out) };
     writeln!(out, "{}", hook_output(kind, &digest, person_note(&unread, &digest.listed).as_deref())).map_err(|e| e.to_string())
 }
 
@@ -289,6 +302,18 @@ mod tests {
             sender: hearth_core::mailbox::SenderCheck::Checked,
             from_person: false,
         }
+    }
+
+    #[test]
+    fn mail_another_hook_showed_first_is_not_shown_again() {
+        let mut second = msg(2, 5);
+        second.body = "and stop the job".into();
+        let unread = [msg(1, 0), second];
+        let shown = |marked: &[i64]| only_marked("me-1", &unread, build_digest("me-1", &unread, t(9)).unwrap(), marked, t(9));
+        assert_eq!(shown(&[1, 2]).unwrap().listed, [1, 2]);
+        let rest = shown(&[2]).unwrap();
+        assert!(rest.listed == [2] && rest.text.contains("and stop the job") && !rest.text.contains("hello"), "{}", rest.text);
+        assert!(shown(&[]).is_none());
     }
 
     fn temp_paths(dir: &TempDir) -> HearthPaths {

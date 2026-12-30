@@ -21,12 +21,15 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A phone's first start on a slow PC takes minutes.
 const LONGEST_START: Duration = Duration::from_secs(600);
 /// Wait for a Hearth-started emulator to save its QuickBoot snapshot and exit cleanly before forcing it closed.
 const CLEAN_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
+/// And for everything around that, before Hearth ends without it.
+const LONGEST_END: Duration = Duration::from_secs(30);
 /// Pause a Hearth-started emulator once the Phone tab has been hidden this long so it uses zero idle CPU.
 const AUTO_PAUSE_AFTER: Duration = Duration::from_secs(5);
 /// How often serve is asked who uses the shown phone, and how long it may take to answer.
@@ -98,6 +101,24 @@ impl Button {
     }
 }
 
+/// The threads that may have an emulator to end.
+static HANDS: Mutex<Vec<(Arc<Watch>, JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+/// Once the window is gone and before the program ends: lets each emulator that Hearth started save itself and end.
+pub fn end_all() {
+    end(std::mem::take(&mut *HANDS.lock().unwrap_or_else(PoisonError::into_inner)), LONGEST_END);
+}
+
+fn end(hands: Vec<(Arc<Watch>, JoinHandle<()>)>, within: Duration) {
+    for (watch, _) in &hands {
+        watch.closing.store(true, SeqCst);
+    }
+    let until = Instant::now() + within;
+    while hands.iter().any(|(_, hand)| !hand.is_finished()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub struct PhoneScreen {
     want: Sender<Want>,
     pub said: Receiver<Said>,
@@ -106,6 +127,8 @@ pub struct PhoneScreen {
 
 #[derive(Default)]
 struct Watch {
+    /// The window is gone: a phone that still starts is not waited for.
+    closing: AtomicBool,
     /// The tab is on the screen.
     seen: AtomicBool,
     /// Hearth itself started the shown emulator: auto-pause it when the tab is hidden.
@@ -156,9 +179,13 @@ impl PhoneScreen {
         let (say, said) = mpsc::channel();
         let watch = Arc::new(Watch::default());
         let w = watch.clone();
-        std::thread::spawn(move || {
+        let hand = std::thread::spawn(move || {
             Hand { places, paths, say, watch: w, sdk: None, shown: None, link: None, down: None, started: None, started_serial: None }.work(wants)
         });
+        let mut hands = HANDS.lock().unwrap_or_else(PoisonError::into_inner);
+        hands.retain(|(_, hand)| !hand.is_finished());
+        hands.push((watch.clone(), hand));
+        drop(hands);
         PhoneScreen { want, said, watch }
     }
 
@@ -204,6 +231,9 @@ impl Hand {
             queue.push_front(want);
             queue.extend(wants.try_iter());
             let Some(want) = shorten(&mut queue) else { continue };
+            if self.watch.closing.load(SeqCst) {
+                break;
+            }
             match want {
                 Want::Look => {
                     let phones = self.look();
@@ -329,6 +359,9 @@ impl Hand {
         let since = Instant::now();
         while since.elapsed() < LONGEST_START {
             std::thread::sleep(Duration::from_secs(1));
+            if self.watch.closing.load(SeqCst) {
+                return Err("Hearth was closed while the phone started.".into());
+            }
             if let Ok(Some(_)) = child.lock().unwrap_or_else(PoisonError::into_inner).try_wait() {
                 return Err("The phone ended while it started. Another program may be using it, or this PC lacks memory.".into());
             }
@@ -767,6 +800,27 @@ mod tests {
         let d = |serial: &str, name: &str| Device { serial: serial.into(), name: name.into() };
         assert_eq!(devices(said), [d("emulator-5554", "sdk gphone64"), d("ZY22", "POCO X6")]);
         assert!(devices(said)[0].is_emulator() && !devices(said)[1].is_emulator());
+    }
+
+    #[test]
+    fn what_a_closed_window_still_has_to_end_is_waited_for() {
+        let watch = Arc::new(Watch::default());
+        let (seen, ended) = (watch.clone(), Arc::new(AtomicBool::new(false)));
+        let note = ended.clone();
+        let hand = std::thread::spawn(move || {
+            while !seen.closing.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(80));
+            note.store(true, SeqCst);
+        });
+        end(vec![(watch, hand)], Duration::from_secs(20));
+        assert!(ended.load(SeqCst));
+        // One that never ends does not keep Hearth.
+        let stuck = std::thread::spawn(|| std::thread::sleep(Duration::from_secs(5)));
+        let since = Instant::now();
+        end(vec![(Arc::default(), stuck)], Duration::from_millis(60));
+        assert!(since.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

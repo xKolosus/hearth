@@ -160,22 +160,28 @@ pub fn cmd_agents(paths: &HearthPaths, json: bool, all: bool, out: &mut impl Wri
 /// The agy sessions agy itself has open: an agy process holds the conversation's presence lock (the sign the resume
 /// guard trusts first; see `session_guard::agy_presence_lock`). Asked per conversation of the file, no process list.
 fn agy_open_ids(paths: &HearthPaths, book: &[AgentEntry]) -> HashSet<String> {
-    let agy = book.iter().filter(|e| e.live.is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
+    let agy = book.iter().filter(|e| e.state().is_none() && e.provider == Provider::Google).map(|e| e.id.as_str());
     session_guard::agy_open_ids(paths, agy, &SystemSessionProbe)
 }
 
-/// One line per session. STATE: busy or idle from Claude's live registry; `open` when agy has the session open (agy
+/// How many closed sessions are listed when not all are asked for.
+const CLOSED_SHOWN: usize = 5;
+
+/// One line per session. STATE: busy or idle from Claude's live registry, or busy when the transcript says it works; `open` when agy has the session open (agy
 /// says no more than that); `closed` when the provider's own sign says no process holds it; `—` for providers that
-/// give no such sign. Closed sessions of one quick prompt are only counted, unless `all`.
+/// give no such sign. Closed ones come last, the newest few of them, and those of one quick prompt are only counted;
+/// `all` lists every one.
 pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, all: bool, now: DateTime<Utc>) -> String {
     if book.is_empty() {
         return "No live sessions (active in the last day). `hearth serve` keeps the list fresh.\n".into();
     }
     let mut out = format!("{:<28} {:<7} {:<6} {:<38} {:>6}  {}\n", "NAME", "PROV", "STATE", "ID", "LAST", "TITLE");
     out.push_str(&format!("{}\n", "-".repeat(100)));
-    let folded = |e: &AgentEntry| !all && e.short_run && state_label(e, open) == "closed";
-    let short = book.iter().filter(|e| folded(e)).count();
-    for e in book.iter().filter(|e| !folded(e)) {
+    let (closed, live): (Vec<_>, Vec<_>) = book.iter().partition(|e| state_label(e, open) == "closed");
+    let (short, closed): (Vec<_>, Vec<_>) = closed.into_iter().partition(|e| !all && e.short_run);
+    let short = short.len();
+    let shown = if all { closed.len() } else { closed.len().min(CLOSED_SHOWN) };
+    for e in live.iter().chain(&closed[..shown]) {
         let last = e.updated_at.map_or("—".to_string(), |t| fmt_duration((now - t).num_seconds().max(0) as f64));
         let state = state_label(e, open);
         out.push_str(&format!(
@@ -188,11 +194,14 @@ pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, all: bool, now
             e.title.chars().take(40).collect::<String>(),
         ));
     }
+    if closed.len() > shown {
+        out.push_str(&format!("{} more closed: `hearth agents --all` shows every one.\n", closed.len() - shown));
+    }
     if short > 0 {
         let runs = if short == 1 { "1 short run, closed, is".to_string() } else { format!("{short} short runs, closed, are") };
         out.push_str(&format!("{runs} not listed: `hearth agents --all` shows every one.\n"));
     }
-    if book.iter().any(|e| !folded(e) && state_label(e, open) == "closed") {
+    if shown > 0 {
         out.push_str("closed: no running process (stopped, or archived in its app); mail waits until it runs again\n");
     }
     if book.iter().any(|e| state_label(e, open) == "open") {
@@ -202,7 +211,7 @@ pub fn format_agents(book: &[AgentEntry], open: &HashSet<String>, all: bool, now
 }
 
 fn state_label(e: &AgentEntry, open: &HashSet<String>) -> &'static str {
-    match e.live {
+    match e.state() {
         Some(LiveStatus::Busy) => "busy",
         Some(LiveStatus::Idle) => "idle",
         None if open.contains(&e.id) => "open",
@@ -353,6 +362,7 @@ mod tests {
             title: "Neon".into(),
             updated_at: Some(t0() - Duration::minutes(3)),
             live: Some(LiveStatus::Busy),
+            working: false,
             short_run: false,
         }];
         let none = HashSet::new();
@@ -375,6 +385,29 @@ mod tests {
     }
 
     #[test]
+    fn closed_sessions_come_last_and_only_a_few() {
+        let entry = |name: &str, live| AgentEntry {
+            name: name.into(),
+            id: format!("id-{name}"),
+            provider: Provider::Google,
+            repo: "hearth".into(),
+            title: "Neon".into(),
+            updated_at: Some(t0()),
+            live,
+            working: false,
+            short_run: false,
+        };
+        let mut book: Vec<AgentEntry> = (0..8).map(|i| entry(&format!("gone-{i}"), None)).collect();
+        book.push(entry("agy-open", None));
+        let open: HashSet<String> = ["id-agy-open".to_string()].into();
+        let text = format_agents(&book, &open, false, t0());
+        assert!(text.find("agy-open").unwrap() < text.find("gone-0").unwrap(), "{text}");
+        assert!(text.contains("gone-4") && !text.contains("gone-5") && text.contains("3 more closed: `hearth agents --all`"), "{text}");
+        let text = format_agents(&book, &open, true, t0());
+        assert!(text.contains("gone-7") && !text.contains("more closed"), "{text}");
+    }
+
+    #[test]
     fn an_agy_session_agy_has_open_reads_open_not_closed() {
         // agy keeps no busy/idle registry: a session it has open (Cosmin working in it, even over remote control)
         // must not read as closed.
@@ -386,6 +419,7 @@ mod tests {
             title: "Neon".into(),
             updated_at: Some(t0()),
             live: None,
+            working: false,
             short_run: false,
         };
         let open: HashSet<String> = [agy.id.clone()].into();
@@ -409,6 +443,7 @@ mod tests {
             title: "t".into(),
             updated_at: Some(t0()),
             live: None,
+            working: false,
             short_run: false,
         };
         // No presence lock, or one no process holds: not open.

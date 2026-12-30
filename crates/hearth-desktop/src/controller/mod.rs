@@ -106,7 +106,8 @@ pub(crate) struct HearthApp {
     pub(crate) fallback_poll_ticks: u32,
     pub(crate) serve_connected: bool,
     pub(crate) serve_rx: Receiver<ServeEvent>,
-    pub(crate) handoff_armed_at: Option<Instant>,
+    /// The hand-off asked for once, by session and receiver: the same again soon after does it.
+    pub(crate) handoff_armed: Option<(Instant, String, Provider)>,
     pub(crate) startup_quota_pending: bool,
     /// When a quota that could not be read is asked for once more; `Err(())` after that.
     pub(crate) quota_again: Result<Option<std::time::Instant>, ()>,
@@ -299,7 +300,7 @@ impl HearthApp {
             fallback_poll_ticks,
             serve_connected: true,
             serve_rx,
-            handoff_armed_at: None,
+            handoff_armed: None,
             startup_quota_pending,
             quota_again: Ok(None),
             snapshot_tx,
@@ -1624,6 +1625,46 @@ mod tests {
             assert_eq!(app.lefts(), [Some(left)]);
             assert_eq!(ui.nodes[app.ids.titlebar.slots[0].text].text(), format!("{}%", (left * 100.0_f64).round()));
         }
+    }
+
+    #[test]
+    fn a_handoff_to_a_plan_with_nothing_left_asks_first() {
+        let tmp = TempStateDir::new("handoff-spent");
+        let mut snap = crate::ui::tests_fixtures::multi_repo_snapshot();
+        let from = snap.all_sessions.iter().find(|s| s.provider == Provider::Anthropic).expect("a Claude session").clone();
+        snap.quota = vec![hearth_core::QuotaBucket {
+            provider: Provider::Google,
+            group: "Gemini Models".into(),
+            id: "gemini-weekly".into(),
+            name: "Weekly".into(),
+            window: "weekly".into(),
+            remaining_fraction: 0.0,
+            reset_time: Some(chrono::Utc::now() + chrono::Duration::minutes(130)),
+            description: None,
+        }];
+        let (mut ui, mut app) = test_app(&tmp, snap, 1400.0, 900.0);
+        app.state.selected_session_id = Some(from.id.clone());
+        ui.set_field_text(app.ids.composer, "Finish the tests");
+        let asked = |app: &mut HearthApp| {
+            let said = app.state.toast.take().unwrap_or_default();
+            assert!(said.contains("Antigravity: week limit used up, resets in 2h") && said.contains("again"), "{said}");
+            assert!(app.state.runs.is_empty(), "nothing started");
+        };
+        // With words in the composer too, and they stay there.
+        app.handle_handoff(&mut ui);
+        asked(&mut app);
+        assert_eq!(ui.field_text(app.ids.composer), "Finish the tests");
+        // The menu's: another session's yes is not this one's.
+        app.handoff_armed = Some((Instant::now(), "another".into(), Provider::Google));
+        app.handoff_session_to(&mut ui, &from.id, Provider::Google, None);
+        asked(&mut app);
+        // The same again goes on, once; a plan with room is not asked about.
+        assert!(app.may_hand_off(&mut ui, &from, Provider::Google, None, false));
+        assert!(!app.may_hand_off(&mut ui, &from, Provider::Google, None, false));
+        app.handoff_armed = None;
+        app.state.snapshot.quota[0].remaining_fraction = 0.5;
+        assert!(app.may_hand_off(&mut ui, &from, Provider::Google, None, false));
+        assert!(!app.may_hand_off(&mut ui, &from, Provider::Google, None, true), "asked with no words, as before");
     }
 
     #[test]

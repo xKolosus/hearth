@@ -52,7 +52,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// v9 (22 Dec 2026) adds `failed` and `session` to Anvil's slots: why a job's command did not succeed, and who asked for it.
 /// v10 (22 Dec 2026) adds `name` to Anvil's slots: what a job is for, in the asker's words.
 /// v11 (23 Dec 2026) adds the gateway's log, each phone's level and the wrong tries on a pairing code.
-pub(super) const SCHEMA_VERSION: i64 = 11;
+/// v12 (30 Dec 2026) adds nothing: `focus`'s tables and the session list's indexes came under v11, and `open` no longer looks
+/// for what is missing in a database of the current version. So each new table, column or index needs a new version.
+pub(super) const SCHEMA_VERSION: i64 = 12;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionUserPrefs {
@@ -497,6 +499,13 @@ mod brief_tests {
         let reader = HearthDb::open_brief(&paths, 100).expect("current schema skips DDL and needs no write lock");
         drop(reader);
         writer.conn.execute_batch("COMMIT;").unwrap();
+
+        // One of an early v11 has not all of v11's tables.
+        writer
+            .conn
+            .execute_batch("DROP TABLE anvil_focus; DROP TABLE anvil_slot_project; UPDATE schema_meta SET value = '11' WHERE key = 'schema_version';")
+            .unwrap();
+        assert!(HearthDb::open(&paths).unwrap().load_anvil_focus().is_ok());
 
         // Simulate an older schema_version and ensure `open` still runs migrations and bumps it back.
         writer

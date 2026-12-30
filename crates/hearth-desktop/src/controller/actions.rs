@@ -928,6 +928,32 @@ impl HearthApp {
         }
     }
 
+    /// Whether this hand-off may start now. It is asked about first when `ask` says so, or when the receiver has nothing
+    /// left for `model`; the same hand-off again within 6 seconds is the yes.
+    pub(crate) fn may_hand_off(&mut self, ui: &mut Ui, from: &SessionRecord, to: Provider, model: Option<&str>, ask: bool) -> bool {
+        let now = chrono::Utc::now();
+        let counting = hearth_core::counting_windows(&self.state.snapshot.quota, |p| model.filter(|_| p == to).map(String::from), now);
+        let spent = hearth_core::used_up(&counting, to).map(|b| hearth_core::used_up_words(b, now));
+        let armed = self.handoff_armed.take();
+        if !ask && spent.is_none() {
+            return true;
+        }
+        if armed.is_some_and(|(at, id, p)| at.elapsed() <= std::time::Duration::from_secs(6) && id == from.id && p == to) {
+            return true;
+        }
+        self.handoff_armed = Some((Instant::now(), from.id.clone(), to));
+        self.state.toast = Some(match spent {
+            Some(why) => format!("{}: {why}. Hand off again within 6s to do it anyway.", crate::ui::provider_display_name(to)),
+            None => format!(
+                "Hand off {} to {}? Click Handoff / press Ctrl+H again within 6s to confirm, or type an instruction.",
+                from.short_id(),
+                to.short()
+            ),
+        });
+        self.state.refresh_banner(ui, &self.ids);
+        false
+    }
+
     pub(crate) fn handle_handoff(&mut self, ui: &mut Ui) {
         let Some(sel) = self.state.selected_session().cloned() else {
             self.state.toast = Some("Select a session to hand off to the other provider.".into());
@@ -935,25 +961,12 @@ impl HearthApp {
             return;
         };
         let instruction = ui.field_text(self.ids.composer).trim().to_string();
-        // U7: require confirmation (second press/click within 6s) when composer is empty so a
-        // stray Ctrl+H or button click never launches an unprompted paid turn on the other provider.
-        if instruction.is_empty() {
-            let confirmed = self
-                .handoff_armed_at
-                .take()
-                .is_some_and(|t| t.elapsed() <= std::time::Duration::from_secs(6));
-            if !confirmed {
-                self.handoff_armed_at = Some(Instant::now());
-                self.state.toast = Some(format!(
-                    "Hand off {} to {}? Click Handoff / press Ctrl+H again within 6s to confirm, or type an instruction.",
-                    sel.short_id(),
-                    sel.provider.other().short()
-                ));
-                self.state.refresh_banner(ui, &self.ids);
-                return;
-            }
-        } else {
-            self.handoff_armed_at = None;
+        let target_provider = sel.provider.other();
+        let (choice, skip_permissions) = self.run_settings(target_provider, None);
+        // U7: with an empty composer a stray Ctrl+H or button click never launches an unprompted paid turn on the
+        // other provider.
+        if !self.may_hand_off(ui, &sel, target_provider, choice.model.as_deref(), instruction.is_empty()) {
+            return;
         }
         let note = if instruction.is_empty() {
             "Continue from the source session's latest output in this repository."
@@ -966,9 +979,7 @@ impl HearthApp {
             prompt.push_str("\n\n");
             prompt.push_str(&hint);
         }
-        let target_provider = sel.provider.other();
         let handoff_from = format!("{}:{}", sel.provider.cli_name(), sel.short_id());
-        let (choice, skip_permissions) = self.run_settings(target_provider, None);
         ui.set_field_text(self.ids.composer, "");
         self.start_background_run(
             ui,

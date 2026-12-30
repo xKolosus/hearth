@@ -444,6 +444,25 @@ fn cli_doctor_human_and_json_against_tempdir_fixture() {
     let hv: serde_json::Value = serde_json::from_str(&healthy_json).unwrap();
     assert_eq!(hv["healthy"], true);
     assert!(hv["warnings"].as_array().unwrap().is_empty());
+
+    // One group of models with nothing left: said, with when it comes back.
+    let window = |group: &str, window: &str, left| QuotaBucket {
+        provider: Provider::Google,
+        group: group.into(),
+        id: window.into(),
+        name: window.into(),
+        window: window.into(),
+        remaining_fraction: left,
+        reset_time: Some(Utc::now() + Duration::minutes(130)),
+        description: None,
+    };
+    let quota = [window("Claude and GPT models", "weekly", 0.0), window("Claude and GPT models", "5h", 1.0), window("Gemini Models", "weekly", 0.6)];
+    engine.ledger().write_cached_quota(&quota).unwrap();
+    let human = run_cli(&engine, &["hearth", "doctor"]).unwrap();
+    assert!(human.contains("[WARN] google quota   : Claude and GPT models: week limit used up, resets in 2h"), "{human}");
+    assert!(human.contains("1 warning(s)") && !human.contains("Gemini Models"), "{human}");
+    let v: serde_json::Value = serde_json::from_str(&run_cli(&engine, &["hearth", "doctor", "--json"]).unwrap()).unwrap();
+    assert_eq!((&v["healthy"], &v["google_quota"]["used_up"][0]["group"]), (&false.into(), &"Claude and GPT models".into()));
 }
 
 #[test]
@@ -472,19 +491,19 @@ fn cli_triage_human_and_json_covers_attention_overlaps_lock_and_clear() {
 
     let human = run_cli(&engine, &["hearth", "triage"]).unwrap();
     assert!(human.contains("HEARTH TRIAGE"));
-    assert!(human.contains("1 attention session(s)")); // cl-9999-bbbb is ToolUse(Edit); conv-1111-aaaa is Idle
+    // cl-9999-bbbb is ToolUse(Edit), so it works and needs nobody; conv-1111-aaaa is Idle.
+    assert!(human.contains("0 attention session(s) · 1 working"), "{human}");
     assert!(human.contains("1 claim overlap(s)"));
     assert!(human.contains("lock HELD"));
     assert!(human.contains("BUILD LOCK HELD"));
     assert!(human.contains("CLAIM OVERLAPS (1)"));
-    assert!(human.contains("TOOL:Edit"));
+    assert!(!human.contains("TOOL:Edit"), "{human}");
     assert!(!human.contains("conv-1111")); // idle session excluded
 
     let json_out = run_cli(&engine, &["hearth", "triage", "--json"]).unwrap();
     let v: serde_json::Value = serde_json::from_str(&json_out).expect("valid triage json");
     assert_eq!(v["needs_attention"], true);
-    assert_eq!(v["sessions"].as_array().unwrap().len(), 1);
-    assert_eq!(v["sessions"][0]["id"], "cl-9999-bbbb");
+    assert_eq!((v["sessions"].as_array().unwrap().len(), v["working"].as_u64()), (0, Some(1)));
     assert_eq!(v["claim_overlaps"].as_array().unwrap().len(), 1);
     assert!(v["build_lock"].is_object());
 
@@ -515,6 +534,6 @@ fn cli_parses_doctor_and_triage_and_runs_demo_triage() {
     assert!(demo_human.contains("HEARTH TRIAGE"));
     let demo_json = run_cli(&engine, &["hearth", "--demo", "triage", "--json"]).unwrap();
     let dv: serde_json::Value = serde_json::from_str(&demo_json).unwrap();
-    assert_eq!(dv["needs_attention"], true);
-    assert!(!dv["sessions"].as_array().unwrap().is_empty());
+    // The demo's sessions work or rest: nobody has to look.
+    assert!(dv["sessions"].as_array().unwrap().is_empty() && dv["working"].as_u64().unwrap() > 0, "{dv}");
 }

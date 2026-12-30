@@ -482,19 +482,9 @@ fn start_keeper(paths: &HearthPaths) {
             std::thread::sleep(HEARTBEAT);
             let ids = HELD.lock().map(|mut h| h.to_renew(Utc::now())).unwrap_or_default();
             for id in ids {
-                match serve_call(&paths, Request::Heartbeat { id }) {
-                    Ok(Response::Slot { view, .. }) => {
-                        if view.slot.state == SlotState::Running {
-                            if let Ok(mut held) = HELD.lock() {
-                                held.mark_running(id, Utc::now());
-                            }
-                        }
-                    }
-                    _ => {
-                        if let Ok(mut held) = HELD.lock() {
-                            held.forget(id);
-                        }
-                    }
+                let answer = serve_call(&paths, Request::Heartbeat { id });
+                if let Ok(mut held) = HELD.lock() {
+                    held.heard(id, &answer, Utc::now());
                 }
             }
         });

@@ -75,7 +75,7 @@ pub(super) fn handle(
             }
             Response::Inbox { messages: found.into_iter().collect() }
         }
-        Request::MarkRead { session, ids, key, route } => {
+        Request::MarkRead { session, ids, key, route, tell } => {
             let caller = match caller_of(senders, key.as_ref()) {
                 Ok(c) => c,
                 Err(refused) => return refused,
@@ -84,7 +84,8 @@ pub(super) fn handle(
                 return Response::error(format!("{session}'s inbox is peek-only for another session"));
             }
             // A digest: one line per message, so only a message that line held whole counts as read.
-            match db.mark_delivered(&session, &ids, route, false, now) {
+            match db.mark_delivered_ids(&session, &ids, route, false, now) {
+                Ok(ids) if tell => Response::Marked { ids },
                 Ok(_) => Response::Ok,
                 Err(e) => Response::error(e),
             }
