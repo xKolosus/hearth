@@ -3,9 +3,17 @@ use super::focus_feed::{feed_measure, set_feed_margins};
 use super::*;
 
 /// Resolves a git worktree path back to its main repository folder so starting a new session from a worktree
-/// never turns a worktree slug (like `env2-a6ec60`) into a standalone project.
+/// never turns a worktree slug (like `env2-a6ec60`) into a standalone project. Keeps `dir` as given when it is
+/// already the main folder (preserving Windows 8.3 short paths in tests).
 fn main_project_folder(dir: &Path) -> PathBuf {
-    hearth_core::repo::main_folder(dir).unwrap_or_else(|| dir.to_path_buf())
+    let Some(main) = hearth_core::repo::main_folder(dir) else {
+        return dir.to_path_buf();
+    };
+    let canon = hearth_core::path_key::canonical_path(dir);
+    if hearth_core::path_key::path_parts(&main) == hearth_core::path_key::path_parts(&canon) {
+        return dir.to_path_buf();
+    }
+    main
 }
 
 /// The project name of a session that has none.
