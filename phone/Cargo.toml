@@ -17,7 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The same commit as in ../Cargo.toml and ../hyperpane.rev.
-hyperpane = { git = "https://github.com/xKolosus/hyperpane.git", rev = "06b5fb21d8dee2374fa5d81e379ced5cc92a37d4" }
+hyperpane = { git = "https://github.com/xKolosus/hyperpane.git", rev = "39b9b09e2aaa77072254a8e8bca3bfcbad5fafef" }
 hearth-icon = { path = "../crates/hearth-icon" }
 serde_json = "1"
 rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
