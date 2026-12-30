@@ -47,6 +47,9 @@ pub fn canonical_path(p: &Path) -> PathBuf {
     if let Ok(real) = std::fs::canonicalize(&lexical) {
         return strip_verbatim(real);
     }
+    if !lexical.is_absolute() {
+        return lexical;
+    }
     let mut cur = lexical.as_path();
     let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
     while let Some(name) = cur.file_name() {
@@ -171,5 +174,7 @@ mod tests {
         let real_root = canonical_path(dir.path());
         let missing = dir.path().join("missing_dir").join("deleted.txt");
         assert_eq!(canonical_path(&missing), real_root.join("missing_dir").join("deleted.txt"));
+        #[cfg(windows)]
+        assert_eq!(path_parts(&canonical_path(Path::new("/code/shop"))), path_parts(Path::new("/code/shop")));
     }
 }

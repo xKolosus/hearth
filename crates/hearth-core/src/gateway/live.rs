@@ -285,11 +285,11 @@ pub(super) fn projects_view(
     sessions: &[SessionRecord],
 ) -> Value {
     let mut allowed_ids: HashSet<&str> = HashSet::new();
-    let mut by_cwd: HashMap<String, (&str, Option<DateTime<Utc>>)> = HashMap::new();
+    let mut by_cwd: HashMap<Arc<Vec<String>>, (&str, Option<DateTime<Utc>>)> = HashMap::new();
     for s in sessions.iter().filter(|s| on_allow_list(s, projects)) {
         allowed_ids.insert(s.id.as_str());
         if let Some(cwd) = s.cwd.as_deref() {
-            let key = crate::repo::normalize_path_key(cwd);
+            let key = real_parts(cwd);
             let replace = by_cwd.get(&key).is_none_or(|(_, prev)| s.updated_at > *prev);
             if replace {
                 by_cwd.insert(key, (s.id.as_str(), s.updated_at));
@@ -315,7 +315,7 @@ pub(super) fn projects_view(
                     .session_id
                     .filter(|id| allowed_ids.contains(id.as_str()))
                     .or_else(|| {
-                        let key = crate::repo::normalize_path_key(&w.path);
+                        let key = real_parts(&w.path);
                         by_cwd.get(&key).map(|(id, _)| (*id).to_string())
                     });
                 let dirty = allowed_dirty_count(&w.path, w.dirty, projects);

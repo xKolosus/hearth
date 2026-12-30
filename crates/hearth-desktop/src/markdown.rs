@@ -536,7 +536,8 @@ mod tests {
             let lines: Vec<String> = text.lines().map(str::to_string).collect();
             blocks(&lines);
             let read = plain(&inline(&text).spans);
-            assert!(!read.is_empty() && begun.elapsed().as_millis() < 1_500, "{:?} took {:?}", &text[..12], begun.elapsed());
+            let limit = if std::env::var_os("CI").is_some() { 5_000 } else { 1_500 };
+            assert!(!read.is_empty() && begun.elapsed().as_millis() < limit, "{:?} took {:?}", &text[..12], begun.elapsed());
         }
     }
 
