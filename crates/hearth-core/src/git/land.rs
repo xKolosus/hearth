@@ -376,7 +376,8 @@ mod tests {
                 assert!(why.starts_with("main stays as it was.") && !is_halfway_merge_error(&why), "{why}");
                 assert_eq!((read(&t.main, "a.txt").as_str(), git(&t.main, &["status", "--porcelain"]).unwrap().as_str()), ("one\ntwo\nthree\n", ""));
             } else {
-                assert!(is_halfway_merge_error(&why) && why.contains("stopped halfway") && why.contains(&t.main.display().to_string()), "{why}");
+                let main_shown = crate::path_key::canonical_path(&t.main).display().to_string();
+                assert!(is_halfway_merge_error(&why) && why.contains("stopped halfway") && why.contains(&main_shown), "{why}");
                 assert!(!why.contains("stays as it was"), "{why}");
             }
         }

@@ -515,12 +515,13 @@ fn serve_records_the_sender_and_refuses_a_spoofed_one() {
     let r = s.handle(Request::Send { message: note_to("neon-1", None, "x"), key: Some(forged) }, t(5));
     assert!(matches!(r, Response::KeyRefused { .. }), "{r:?}");
 
-    // Cosmin's shell still sends, as the session it names or as cosmin, unchecked.
+    // The person's shell still sends, as the session it names or as the current OS user, unchecked.
     let Response::Sent { id } = s.handle(Request::Send { message: note_to("neon-1", None, "from me"), key: None }, t(6)) else {
         panic!()
     };
     let Response::Inbox { messages } = s.handle(Request::Message { id, mark_read: false, key: None, route: None }, t(7)) else { panic!() };
-    assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some("cosmin"), SenderCheck::Unchecked));
+    let me = crate::mailbox::shell_sender();
+    assert_eq!((messages[0].from_session_id.as_deref(), messages[0].sender), (Some(me.as_str()), SenderCheck::Unchecked));
 }
 
 #[test]

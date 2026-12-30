@@ -39,14 +39,31 @@ pub fn strip_verbatim(p: PathBuf) -> PathBuf {
     p
 }
 
-/// The file's real path: `..` resolved, then links and junctions followed when it exists (`fs::canonicalize`),
-/// without the `\\?\` prefix. A path that does not exist keeps its lexical form.
+/// The file's real path: `..` resolved, then links, junctions and Windows 8.3 short names followed when it exists
+/// (`fs::canonicalize`), without the `\\?\` prefix. When a path does not exist yet (or was deleted), its longest
+/// existing ancestor is canonicalized and the remaining tail is kept.
 pub fn canonical_path(p: &Path) -> PathBuf {
     let lexical = lexical_normalize(p);
-    match std::fs::canonicalize(&lexical) {
-        Ok(real) => strip_verbatim(real),
-        Err(_) => lexical,
+    if let Ok(real) = std::fs::canonicalize(&lexical) {
+        return strip_verbatim(real);
     }
+    let mut cur = lexical.as_path();
+    let mut tail: Vec<&std::ffi::OsStr> = Vec::new();
+    while let Some(name) = cur.file_name() {
+        let Some(parent) = cur.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            break;
+        };
+        tail.push(name);
+        cur = parent;
+        if let Ok(real) = std::fs::canonicalize(cur) {
+            let mut out = strip_verbatim(real);
+            for part in tail.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+    }
+    lexical
 }
 
 /// A path as comparable components: `.` dropped, `..` applied, a drive prefix as `c:` (plain or `\\?\`), and case
@@ -146,5 +163,13 @@ mod tests {
         assert_eq!(path_parts(Path::new(r"D:\ÄB")), path_parts(Path::new(r"d:\äb")), "Unicode case folding");
         assert_eq!(strip_verbatim(PathBuf::from(r"\\?\C:\x")), PathBuf::from(r"C:\x"));
         assert_eq!(strip_verbatim(PathBuf::from(r"\\?\UNC\h\s\x")), PathBuf::from(r"\\h\s\x"));
+    }
+
+    #[test]
+    fn canonical_path_resolves_existing_ancestor_for_missing_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_root = canonical_path(dir.path());
+        let missing = dir.path().join("missing_dir").join("deleted.txt");
+        assert_eq!(canonical_path(&missing), real_root.join("missing_dir").join("deleted.txt"));
     }
 }

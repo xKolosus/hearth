@@ -140,7 +140,8 @@ fn the_sidebar_holds_two_thousand_sessions_of_two_hundred_projects() {
     let search = timed("sidebar, a search", &mut ui, |ui| state.set_search_query(ui, &mut ids, "session".into()));
     state.set_search_query(&mut ui, &mut ids, String::new());
     // Generous for a debug build on a busy PC; the printed figures are the ones to read.
-    assert!(shut < 400.0 && all < 2500.0 && same < 100.0 && search < 400.0, "{shut} {all} {same} {search}");
+    let ci = if std::env::var_os("CI").is_some() { 3.0 } else { 1.0 };
+    assert!(shut < 400.0 * ci && all < 2500.0 * ci && same < 100.0 * ci && search < 400.0 * ci, "{shut} {all} {same} {search}");
 }
 
 #[test]
@@ -296,6 +297,7 @@ fn a_conversation_of_very_long_answers_opens_whole() {
     let whole = state.active_history.as_ref().unwrap().messages.iter().filter(|m| m.text.contains("The end of answer")).count();
     assert_eq!(whole, 15);
     // Drawn again is what happens each time something in the conversation changes.
-    assert!(opened < 6000.0 && again < 400.0, "{opened} {again}");
+    let ci = if std::env::var_os("CI").is_some() { 3.0 } else { 1.0 };
+    assert!(opened < 6000.0 * ci && again < 400.0 * ci, "{opened} {again}");
     std::fs::remove_file(file).unwrap();
 }

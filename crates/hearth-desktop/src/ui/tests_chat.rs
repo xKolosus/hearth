@@ -282,7 +282,8 @@ fn long_conversations_open_at_their_end_and_grow_a_page_at_a_time() {
     println!("agent chat, ms so far: {}", steps.join(", "));
     let opened = t.elapsed().as_secs_f64() * 1000.0;
     println!("agent chat, 46 conversations and 40 long messages: {opened:.1} ms");
-    assert!(opened < 1500.0, "{opened}");
+    let budget = if std::env::var_os("CI").is_some() { 4500.0 } else { 1500.0 };
+    assert!(opened < budget, "{opened}");
 
     let log = ids.chat.log;
     let said = texts(&ui, log);

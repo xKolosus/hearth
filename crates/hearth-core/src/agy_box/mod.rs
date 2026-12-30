@@ -386,12 +386,8 @@ pub fn check_request(req: &RunRequest, job: &BoxedJob) -> Result<(), String> {
 }
 
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
-    if cfg!(windows) {
-        norm(a) == norm(b)
-    } else {
-        a == b
-    }
+    crate::path_key::path_parts(&crate::path_key::canonical_path(a))
+        == crate::path_key::path_parts(&crate::path_key::canonical_path(b))
 }
 
 /// The session-only settings agy gets with `--settings`: its `request-review` mode, no access outside the workspace.

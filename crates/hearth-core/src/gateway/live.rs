@@ -71,7 +71,7 @@ pub(super) fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) 
     if leads_into_a_private_one(dir, projects) {
         return None;
     }
-    let direct = crate::path_key::project_for_path(dir, projects);
+    let direct = crate::path_key::project_for_path(dir, projects).or_else(|| project_for_real(dir, projects));
     if direct.is_some_and(|p| p.private) {
         return None;
     }
@@ -80,7 +80,9 @@ pub(super) fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) 
         // When `dir` is a separate worktree outside `m`, a private main repository always wins.
         if !is_within(&real_parts(dir), &real_parts(m))
             && (leads_into_a_private_one(m, projects)
-                || crate::path_key::project_for_path(m, projects).is_some_and(|p| p.private))
+                || crate::path_key::project_for_path(m, projects)
+                    .or_else(|| project_for_real(m, projects))
+                    .is_some_and(|p| p.private))
         {
             return None;
         }
@@ -89,7 +91,23 @@ pub(super) fn allowed_by_folder<'a>(dir: &Path, projects: &'a [MachineProject]) 
         return Some(p);
     }
     let m = main?;
-    crate::path_key::project_for_path(&m, projects).filter(|p| !p.private && !leads_into_a_private_one(&m, projects))
+    crate::path_key::project_for_path(&m, projects)
+        .or_else(|| project_for_real(&m, projects))
+        .filter(|p| !p.private && !leads_into_a_private_one(&m, projects))
+}
+
+/// Same as `path_key::project_for_path`, comparing canonical paths so Windows 8.3 short paths match git's long paths.
+fn project_for_real<'a>(dir: &Path, projects: &'a [MachineProject]) -> Option<&'a MachineProject> {
+    let dir = real_parts(dir);
+    projects
+        .iter()
+        .filter(|p| !p.path.trim().is_empty())
+        .filter_map(|p| {
+            let root = real_parts(Path::new(p.path.trim()));
+            is_within(&dir, &root).then_some(((root.len(), p.private), p))
+        })
+        .max_by_key(|(k, _)| *k)
+        .map(|(_, p)| p)
 }
 
 /// Whether `path` lies in a private project, as it is written or by where its links lead.

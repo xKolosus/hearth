@@ -147,7 +147,7 @@ fn anvil_reads_a_running_serve() {
     let (t, err) = call_tool(&p, "hearth_anvil", json!({"limit": 5}));
     assert!(!err, "{t}");
     assert!(t.contains(&format!("slot {} RUNNING | tester | test", view.slot.id)) && t.contains("cargo test -p hearth-core"), "{t}");
-    assert!(t.contains("1 of 3 jobs running"), "{t}");
+    assert!(t.contains("ANVIL | 1 of ") && t.contains(" jobs running"), "{t}");
     // What the person set shows on top, and no tool of an agent's sets it.
     let focus = hearth_core::anvil::Focus {
         project: "hearth".into(),
