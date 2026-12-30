@@ -92,6 +92,13 @@ impl HearthPaths {
             .collect()
     }
 
+    /// Whether conversation `id` belongs to T3 Code's Antigravity ACP host rather than agy CLI.
+    pub fn is_t3_agy_session(&self, id: &str) -> bool {
+        is_plain_session_id(id)
+            && !self.agy_brain_dir.join(id).is_dir()
+            && self.t3_agy_brain_dirs().iter().any(|dir| dir.join(id).is_dir())
+    }
+
     /// Whether conversation `id` belongs to the Antigravity app or T3 Code's ACP host: agy CLI would not find it under its own folder.
     pub fn is_agy_app_session(&self, id: &str) -> bool {
         is_plain_session_id(id)
@@ -205,6 +212,28 @@ fn code_root_of(dir: &Path) -> Option<PathBuf> {
 
 /// Overrides [`HearthPaths::opencode_db_path`] (tests, unusual installs).
 pub const OPENCODE_DB_ENV: &str = "HEARTH_OPENCODE_DB";
+
+/// Names the external app that owns an Antigravity conversation from its transcript path (`"T3 Code"` or
+/// `"the Antigravity app"`), or `None` when it belongs to `agy` CLI (which Hearth can resume directly).
+pub fn agy_external_host_of_path(path: &Path) -> Option<&'static str> {
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    if parts.iter().any(|p| p == "antigravity-cli") {
+        return None;
+    }
+    if parts.iter().any(|p| p == "antigravity-acp") {
+        return Some("T3 Code");
+    }
+    if parts.windows(2).any(|w| w[0] == "antigravity" && w[1] == "brain") {
+        return Some("the Antigravity app");
+    }
+    None
+}
 
 fn is_plain_session_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')

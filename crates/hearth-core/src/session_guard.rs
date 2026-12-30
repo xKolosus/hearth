@@ -49,6 +49,8 @@ const UNCHECKED: &str = " could not be checked for another process ";
 
 /// What a refusal says of a conversation only the Antigravity app can go on with.
 const IN_THE_APP: &str = " is a conversation of the Antigravity app: go on with it there";
+/// What a refusal says of a conversation owned by T3 Code's Antigravity ACP host.
+const IN_T3_CODE: &str = " is a conversation of T3 Code: go on with it there";
 
 /// Who holds a session open.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +67,8 @@ pub enum Holder {
     FreshTranscript,
     /// The conversation is the Antigravity app's, which agy cannot go on with.
     AntigravityApp,
+    /// The conversation is T3 Code's Antigravity ACP session, which agy CLI cannot go on with.
+    T3Code,
     /// The lock could not be taken or checked, so the session counts as held.
     Unchecked(String),
 }
@@ -99,7 +103,8 @@ impl Busy {
         if lead.contains(UNCHECKED) {
             Some(HoldReason::OpenUnknown)
         } else {
-            (lead.contains(" is open in another process (") || lead.ends_with(IN_THE_APP)).then_some(HoldReason::SessionOpen)
+            (lead.contains(" is open in another process (") || lead.ends_with(IN_THE_APP) || lead.ends_with(IN_T3_CODE))
+                .then_some(HoldReason::SessionOpen)
         }
     }
 
@@ -113,6 +118,7 @@ impl Busy {
             Holder::CommandLine => "a process naming it".to_string(),
             Holder::FreshTranscript => "its transcript was written in the last 2 minutes".to_string(),
             Holder::AntigravityApp => return format!("{name}{IN_THE_APP}; {fate}"),
+            Holder::T3Code => return format!("{name}{IN_T3_CODE}; {fate}"),
             Holder::Unchecked(why) => return format!("{name}{UNCHECKED}({why}); {fate}"),
         };
         format!("{name} is open in another process ({who}); {fate}")
@@ -406,6 +412,9 @@ fn held_outside(
             }))
         }
         Provider::Google => {
+            if paths.is_t3_agy_session(session_id) {
+                return Ok(Some(Busy { name: short(session_id), holder: Holder::T3Code }));
+            }
             if paths.is_agy_app_session(session_id) {
                 return Ok(Some(Busy { name: short(session_id), holder: Holder::AntigravityApp }));
             }
@@ -847,7 +856,10 @@ mod tests {
         std::fs::create_dir_all(t3_acp.join("brain").join(t3_id)).unwrap();
         assert_eq!(agy_presence_lock(&p, t3_id), t3_acp.join("presence").join(format!("{t3_id}.lock")));
         let busy = claim_checked(&p, Provider::Google, t3_id, &Check::Resume, &fake(all_run, &[]), Utc::now()).unwrap_err();
-        assert_eq!(busy.holder, Holder::AntigravityApp);
+        assert_eq!(busy.holder, Holder::T3Code);
+        let t3_said = busy.message(false);
+        assert!(t3_said.contains("T3 Code") && t3_said.contains("go on with it there"), "{t3_said}");
+        assert_eq!(Busy::held_for(&t3_said), Some(HoldReason::SessionOpen));
     }
 
     #[test]

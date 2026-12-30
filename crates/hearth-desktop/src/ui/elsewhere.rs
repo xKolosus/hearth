@@ -81,6 +81,16 @@ impl RelayUiState {
         self.selected_session().filter(resting).and_then(|s| long_and_cold(s, now))
     }
 
+    /// Names the external app (`"T3 Code"` or `"the Antigravity app"`) that owns the selected Google session when
+    /// Hearth can read it but `agy` CLI cannot resume it.
+    fn external_agy_host(&self) -> Option<&'static str> {
+        if self.shown_run().is_some() {
+            return None;
+        }
+        let sel = self.selected_session().filter(|s| s.provider == Provider::Google)?;
+        hearth_core::paths::agy_external_host_of_path(sel.source_path.as_deref()?)
+    }
+
     /// Shows the line while the selected Claude session has a process that is not a run of Hearth's own. What a long
     /// conversation costs to read again comes last: every other word says that a message goes elsewhere, or nowhere.
     pub fn refresh_elsewhere(&self, ui: &mut Ui, ids: &Ids) {
@@ -97,6 +107,11 @@ impl RelayUiState {
         if self.selected_session().filter(gone).is_some() && self.shown_run().is_none() {
             let words = "This conversation is no longer on this PC. You can read what is here, but it cannot go on.";
             row.say(ui, words, self.palette.amber, &[]);
+            return;
+        }
+        if let Some(host) = self.external_agy_host() {
+            let words = format!("Started in {host}. Reply there, or use Hand off or New session.");
+            row.say(ui, &words, self.palette.muted, &[row.fresh]);
             return;
         }
         let sel = self.selected_session().filter(|s| s.provider == Provider::Anthropic && self.shown_run().is_none());
@@ -125,6 +140,9 @@ impl RelayUiState {
 
     /// An hour passes without anything new, so the clock brings the line about a long conversation, and takes it away.
     pub(super) fn tick_elsewhere(&self, ui: &mut Ui, ids: &Ids, now: DateTime<Utc>) {
+        if self.external_agy_host().is_some() {
+            return;
+        }
         let row = ids.elsewhere;
         let (shown, says) = (ui.nodes[row.row].visible, ui.nodes[row.fresh].visible);
         let due = self.cold_context(now).is_some();
@@ -266,5 +284,39 @@ mod tests {
         s.work.context = Some(Context { tokens: 201_000, at: answered });
         state.tick_elsewhere(&mut ui, &ids, answered);
         assert_eq!(says(&ui, &ids), None);
+    }
+
+    #[test]
+    fn external_antigravity_hosts_say_where_to_reply_upfront() {
+        let dir = std::env::temp_dir().join(format!("hearth-elsewhere-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let t3_file = dir.join(".t3").join("userdata").join("providers").join("antigravity").join("abc").join("antigravity-acp").join("brain").join("cold").join("transcript.jsonl");
+        let app_file = dir.join(".gemini").join("antigravity").join("brain").join("cold").join("transcript.jsonl");
+        let cli_file = dir.join(".gemini").join("antigravity-cli").join("brain").join("cold").join("transcript.jsonl");
+        for f in [&t3_file, &app_file, &cli_file] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+
+        let mut s = make_session("cold", Provider::Google, "hearth", "Gemini Neon", "T3 talk", "done", SessionStatus::Idle, 5);
+        s.source_path = Some(t3_file);
+        let (mut ui, ids, mut state) = open(s);
+        let expected_t3 = "Started in T3 Code. Reply there, or use Hand off or New session.";
+        assert_eq!(says(&ui, &ids), Some((expected_t3.to_string(), true)));
+        state.tick_elsewhere(&mut ui, &ids, Utc::now());
+        assert_eq!(says(&ui, &ids), Some((expected_t3.to_string(), true)), "clock keeps the T3 notice");
+
+        state.snapshot.all_sessions.iter_mut().find(|s| s.id == "cold").unwrap().source_path = Some(app_file);
+        state.refresh_elsewhere(&mut ui, &ids);
+        assert_eq!(
+            says(&ui, &ids),
+            Some(("Started in the Antigravity app. Reply there, or use Hand off or New session.".to_string(), true))
+        );
+
+        state.snapshot.all_sessions.iter_mut().find(|s| s.id == "cold").unwrap().source_path = Some(cli_file);
+        state.refresh_elsewhere(&mut ui, &ids);
+        assert_eq!(says(&ui, &ids), None, "agy CLI sessions can be resumed directly in Hearth");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

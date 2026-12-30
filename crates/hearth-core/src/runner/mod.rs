@@ -457,10 +457,10 @@ fn claim_session(req: &RunRequest, paths: &HearthPaths, when_open: &WhenOpen, pr
     match session_guard::claim_checked(paths, req.provider, sid, &check, &probe, Utc::now()) {
         Ok(lock) => Ok(Some(lock)),
         Err(busy) => {
-            // The app was never seen to read mail, so nothing is promised for it.
+            // Neither the Antigravity app nor T3 Code reads Hearth's inbox, so nothing is promised for them.
             let by_person = *when_open == WhenOpen::QueueAsPerson;
             let queued = !matches!(when_open, WhenOpen::Mail { .. } | WhenOpen::Refuse)
-                && busy.holder != session_guard::Holder::AntigravityApp
+                && !matches!(busy.holder, session_guard::Holder::AntigravityApp | session_guard::Holder::T3Code)
                 && session_guard::deliver_to_inbox(paths, req.provider, sid, &req.repo, &req.prompt, by_person);
             Err(busy.message(queued))
         }
