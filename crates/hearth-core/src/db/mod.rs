@@ -147,8 +147,24 @@ impl HearthDb {
         .map_err(|e| format!("sqlite pragmas: {e}"))?;
 
         let mut db = Self { conn };
-        db.migrate()?;
+        if !db.is_schema_current() {
+            db.migrate()?;
+        }
         Ok(db)
+    }
+
+    /// True when `schema_meta` already records at least [`SCHEMA_VERSION`], so `open` skips re-running all DDL
+    /// migrations and needs no SQLite write lock during startup.
+    fn is_schema_current(&self) -> bool {
+        self.conn
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|v| v >= SCHEMA_VERSION)
     }
 
     fn migrate(&mut self) -> Result<(), String> {
@@ -464,5 +480,35 @@ mod brief_tests {
         assert!(is_busy(&err), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
         db.conn.execute_batch("COMMIT;").unwrap();
+    }
+
+    #[test]
+    fn current_schema_opens_without_taking_a_write_lock_and_older_versions_still_migrate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = HearthPaths {
+            agy_brain_dir: tmp.path().join("agy"),
+            claude_projects_dir: tmp.path().join("claude"),
+            hearth_state_dir: tmp.path().join("state"),
+            code_roots: Vec::new(),
+        };
+        let writer = HearthDb::open(&paths).unwrap();
+        // Hold the single SQLite write lock; another reader opening an already-current DB must not block on DDL.
+        writer.conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let reader = HearthDb::open_brief(&paths, 100).expect("current schema skips DDL and needs no write lock");
+        drop(reader);
+        writer.conn.execute_batch("COMMIT;").unwrap();
+
+        // Simulate an older schema_version and ensure `open` still runs migrations and bumps it back.
+        writer
+            .conn
+            .execute("UPDATE schema_meta SET value = '1' WHERE key = 'schema_version'", [])
+            .unwrap();
+        drop(writer);
+        let upgraded = HearthDb::open(&paths).unwrap();
+        let ver: String = upgraded
+            .conn
+            .query_row("SELECT value FROM schema_meta WHERE key = 'schema_version'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION.to_string());
     }
 }

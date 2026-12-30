@@ -190,10 +190,23 @@ pub(crate) fn open_folder_in_explorer(dir: &Path) -> Result<(), String> {
 }
 
 
-pub(crate) fn spawn_hearth_tray_silently() {
+/// True when `hearth-tray` currently holds its exclusive `tray.lock` in `state_dir`.
+/// Opens without creating the file so it touches nothing on a fresh install, and releases immediately if unlocked.
+pub(crate) fn is_tray_running(state_dir: &Path) -> bool {
+    let path = state_dir.join("tray.lock");
+    let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
+pub(crate) fn spawn_hearth_tray_silently(state_dir: &Path) {
     #[cfg(windows)]
     {
         use std::process::Stdio;
+        if is_tray_running(state_dir) {
+            return;
+        }
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
@@ -210,6 +223,10 @@ pub(crate) fn spawn_hearth_tray_silently() {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = state_dir;
     }
 }
 
@@ -441,4 +458,29 @@ pub(crate) fn set_window_title(hwnd: *mut core::ffi::c_void, title: &str) {
     let title = wide(title);
     // SAFETY: this process's own window and a NUL-terminated title.
     unsafe { SetWindowTextW(hwnd, title.as_ptr()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_lock_reports_running_only_while_held() {
+        let dir = std::env::temp_dir().join(format!("hearth-desktop-tray-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!is_tray_running(&dir));
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join("tray.lock"))
+            .unwrap();
+        assert!(!is_tray_running(&dir), "an unlocked file is not a running tray");
+        lock.try_lock().unwrap();
+        assert!(is_tray_running(&dir));
+        drop(lock);
+        assert!(!is_tray_running(&dir), "free again once released");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

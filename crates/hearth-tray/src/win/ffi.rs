@@ -3,8 +3,13 @@
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub type Hwnd = *mut c_void;
+
+/// Set on `WM_SETTINGCHANGE` so the message loop checks the taskbar's light/dark registry value only when Windows
+/// actually changed a setting, instead of on every mouse move over the tray icon.
+static THEME_CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Win32 `MSG`. Windows fills and reads most fields; Rust reads only `message`.
 #[repr(C)]
@@ -36,14 +41,13 @@ extern "system" {
     fn SetProcessDPIAware() -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn MessageBoxW(hwnd: Hwnd, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    fn AllowSetForegroundWindow(pid: u32) -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
     fn SetThreadExecutionState(state: u32) -> u32;
-    fn GetCurrentProcess() -> *mut c_void;
-    fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -60,11 +64,19 @@ pub fn current_thread_id() -> u32 {
     unsafe { GetCurrentThreadId() }
 }
 
-/// Asks Windows to page out unused working-set memory after startup or hiding the popup.
-pub fn trim_working_set() {
-    // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `usize::MAX` for both limits trims the working set.
+pub fn note_theme_change() {
+    THEME_CHANGED.store(true, Ordering::Release);
+}
+
+pub fn take_theme_change() -> bool {
+    THEME_CHANGED.swap(false, Ordering::AcqRel)
+}
+
+/// Lets a newly spawned `hearth-desktop` process bring its window to the front when it finishes starting.
+pub fn allow_foreground(pid: u32) {
+    // SAFETY: passing a child PID; fails quietly if the process has already exited.
     unsafe {
-        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        AllowSetForegroundWindow(pid);
     }
 }
 

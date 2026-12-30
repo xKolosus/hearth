@@ -70,7 +70,8 @@ impl Launcher {
             cmd.current_dir(dir);
         }
         hearth_core::hide_console_window(&mut cmd);
-        cmd.spawn().map_err(|e| format!("start {}: {e}", exe.display()))?;
+        let child = cmd.spawn().map_err(|e| format!("start {}: {e}", exe.display()))?;
+        super::ffi::allow_foreground(child.id());
         self.started_at = Some(Instant::now());
         Ok(Opened::Started)
     }

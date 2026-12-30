@@ -1191,7 +1191,7 @@ fn main() {
         }
         return;
     }
-    spawn_hearth_tray_silently();
+    spawn_hearth_tray_silently(&base_paths.hearth_state_dir);
 
     let session = args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).filter(|s| !s.is_empty());
     let request = match session {

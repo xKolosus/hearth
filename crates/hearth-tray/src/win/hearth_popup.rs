@@ -710,7 +710,6 @@ fn hide_window(hwnd: Hwnd, state: &PopupState, from_deactivate: bool) {
     unsafe {
         ShowWindow(hwnd, SW_HIDE);
     }
-    ffi::trim_working_set();
 }
 
 fn dispatch_row_action(hwnd: Hwnd, state: &PopupState, row_idx: usize) {
@@ -747,6 +746,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, wparam: usize, lparam: 
         WM_ERASEBKGND => 1,
         // Sent, not posted, so the loop does not wake by itself: it looks at the taskbar's colour again.
         WM_SETTINGCHANGE => {
+            ffi::note_theme_change();
             ffi::wake(ffi::current_thread_id());
             0
         }

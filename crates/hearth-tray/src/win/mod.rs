@@ -51,7 +51,6 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
     let ui_thread = ffi::current_thread_id();
     let (popup_tx, popup_rx) = mpsc::channel::<MenuAction>();
     let popup = HearthPopup::new(&start.menu, popup_tx, ui_thread)?;
-    ffi::trim_working_set();
 
     let (tx, rx) = mpsc::channel::<Feed>();
     follow::spawn(paths.clone(), move |feed| {
@@ -82,7 +81,9 @@ pub fn run(paths: HearthPaths) -> Result<(), String> {
         asking_to_quit: false,
     };
     while ffi::pump() {
-        app.follow_taskbar();
+        if ffi::take_theme_change() {
+            app.follow_taskbar();
+        }
         for action in popup_rx.try_iter() {
             if app.on_action(action) == Flow::Quit {
                 return Ok(());
