@@ -10,6 +10,7 @@ The program `hearth`: every command, the terminal UI, the hooks that hand agents
 | Mail inside a turn | `src/inbox_hook.rs` (`cmd_inbox_hook`); OpenCode: `integrations/opencode/hearth-inbox.js` |
 | `gateway`, `pair`, `machines` | `src/cli/gateway.rs` |
 | `mail`, `agents` | `src/mail_cmd.rs` |
+| `page`, `phone` | `src/cli/page.rs`, `src/cli/phone.rs` |
 | The terminal UI | `src/app/` (`run_tui`, `keys.rs`), `src/view/` (`draw`), `src/state.rs`; keys from core's `keymap.rs` |
 
 ## Must never break

@@ -75,6 +75,8 @@ pub enum Key {
     WezTerm,
     AndroidSdk,
     AndroidEmulators,
+    /// Off until the person turns it on: `hearth phone` refuses a real phone.
+    PhoneUsbAgents,
     PcName,
     CheckUpdates,
     LookEvery,
@@ -183,8 +185,8 @@ pub fn checked(key: Key, val: Val) -> Result<Val, String> {
     match (key, val) {
         (Key::BranchStart, Val::Text(said)) => hearth_core::git::branch_prefix(&said).map(Val::Text),
         (Key::CopiesFolder, Val::Text(said)) => hearth_core::git::copies_folder(&said).map(Val::Text),
-        (Key::AndroidSdk, Val::Text(said)) => crate::phone_screen::sdk_folder(&said).map(Val::Text),
-        (Key::AndroidEmulators, Val::Text(said)) => crate::phone_screen::emulators_folder(&said).map(Val::Text),
+        (Key::AndroidSdk, Val::Text(said)) => hearth_core::phone_dev::sdk_folder(&said).map(Val::Text),
+        (Key::AndroidEmulators, Val::Text(said)) => hearth_core::phone_dev::emulators_folder(&said).map(Val::Text),
         (_, val) => Ok(val),
     }
 }
@@ -244,6 +246,7 @@ pub fn read(key: Key, cfg: &HearthConfig) -> Val {
         Key::CopiesFolder => Val::Text(cfg.copies_folder.clone()),
         Key::AndroidSdk => Val::Text(cfg.android_sdk.clone()),
         Key::AndroidEmulators => Val::Text(cfg.android_emulators.clone()),
+        Key::PhoneUsbAgents => Val::On(cfg.phone_usb_for_agents),
         Key::BranchStart => Val::Text(cfg.branch_prefix.clone()),
         // The first is "found by itself".
         Key::Editor => Val::Pick(crate::open_with::EDITORS.iter().position(|(name, _)| *name == cfg.code_editor).map_or(0, |i| i + 1)),
@@ -318,6 +321,7 @@ pub fn write(key: Key, cfg: &mut HearthConfig, val: Val) {
         Key::CopiesFolder => cfg.copies_folder = val.text(),
         Key::AndroidSdk => cfg.android_sdk = val.text(),
         Key::AndroidEmulators => cfg.android_emulators = val.text(),
+        Key::PhoneUsbAgents => cfg.phone_usb_for_agents = val.on(),
         Key::BranchStart => cfg.set_branch_prefix(val.text()),
         Key::Editor => {
             let name = val.pick().checked_sub(1).and_then(|i| crate::open_with::EDITORS.get(i)).map(|(name, _)| *name);
@@ -375,6 +379,7 @@ mod tests {
             (CopiesFolder, Val::Text("D:\\copies".into())),
             (AndroidSdk, Val::Text("D:\\sdk".into())),
             (AndroidEmulators, Val::Text("D:\\phones".into())),
+            (PhoneUsbAgents, Val::On(true)),
             (BranchStart, Val::Text("cosmin/".into())),
             (Editor, Val::Pick(3)),
         ] {

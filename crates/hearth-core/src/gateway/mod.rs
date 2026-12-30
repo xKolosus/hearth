@@ -34,7 +34,7 @@ mod other_pc;
 mod phone_projects;
 mod program;
 mod queue;
-mod secrets;
+pub(crate) mod secrets;
 mod sha256;
 mod status;
 mod store;

@@ -17,6 +17,8 @@ All logic. The programs are thin: when two of them need a thing, it goes here. `
 | Mail and agent chat | `mailbox/mod.rs` lists its files; `delivery_policy.rs` decides when mail may wake a session |
 | Settings | `config.rs` (`HearthConfig`); Anvil's own: `serve/settings.rs`, read again by `serve/rules.rs` |
 | Phones and other PCs | `gateway/`: [its own map](src/gateway/AGENTS.md) |
+| Local dev-server browser for agents (`hearth page`) | `dev_pages/`: `address.rs`, `registry.rs`, `drive.rs`, `snap.rs`, `door.rs`, `client.rs` |
+| Shared Android emulator & USB phone control (`hearth phone`) | `phone_dev/` (`link.rs`, `running.rs`, `adb.rs`, `tree.rs`, `refs.rs`), leases in `serve/phone_lease.rs` |
 
 ## Must never break
 

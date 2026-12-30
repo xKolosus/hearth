@@ -2,9 +2,9 @@
 //! itself is `phone_screen`'s; here is what the tab looks like and what was asked in it.
 
 use super::*;
-use crate::emulator_link::Picture;
-use crate::phone_screen::{Button, Device, Phones, Said};
+use crate::phone_screen::{Button, Said};
 use crate::theme::{btn, ghost_btn, leading, LINE_UI};
+use hearth_core::phone_dev::{Device, Phones, Picture};
 
 pub struct PhoneTabIds {
     pub tab: Id,
@@ -43,6 +43,8 @@ pub struct PhoneTab {
     pub acts: Vec<PhoneAct>,
     pub shown: Option<Device>,
     pub paused: bool,
+    /// The agent that uses the shown phone now.
+    leased: Option<String>,
     phones: Option<Phones>,
     busy: Option<String>,
     failed: Option<String>,
@@ -96,7 +98,7 @@ fn place(r: Rect, (w, h): (f32, f32)) -> Rect {
 
 impl PhoneTab {
     pub fn new(picture: Shown) -> PhoneTab {
-        PhoneTab { on: false, acts: Vec::new(), shown: None, paused: false, phones: None, busy: None, failed: None, picture }
+        PhoneTab { on: false, acts: Vec::new(), shown: None, paused: false, leased: None, phones: None, busy: None, failed: None, picture }
     }
 
     /// The place on the phone's screen at a point of the window, as parts of its width and height.
@@ -136,10 +138,11 @@ impl RelayUiState {
         match said {
             Said::Phones(phones) => t.phones = Some(phones),
             Said::Busy(what) => (t.busy, t.failed) = (Some(what), None),
-            Said::Shown(device) => (t.shown, t.paused, t.busy, t.failed) = (Some(device), false, None, None),
+            Said::Shown(device) => (t.shown, t.paused, t.leased, t.busy, t.failed) = (Some(device), false, None, None, None),
             Said::Paused(on) => t.paused = on,
+            Said::Leased(who) => t.leased = who,
             Said::Ended(why) => {
-                (t.shown, t.paused, t.busy, t.failed) = (None, false, None, why);
+                (t.shown, t.paused, t.leased, t.busy, t.failed) = (None, false, None, None, why);
                 *t.picture.borrow_mut() = None;
                 t.acts.push(PhoneAct::Look);
             }
@@ -172,12 +175,14 @@ impl RelayUiState {
         ui.set_color(i.btn_pause, if t.paused { p.on_accent } else { p.body });
         ui.set_visible(i.screen, shown);
         ui.set_visible(i.list, !shown);
-        let label = match (&t.shown, t.paused) {
-            (Some(d), true) => format!("{} \u{b7} paused", d.name),
-            (Some(d), false) => d.name.clone(),
-            (None, _) => String::new(),
+        let label = match (&t.shown, &t.leased, t.paused) {
+            (Some(d), Some(_), _) => format!("{} \u{b7} agent driving", d.name),
+            (Some(d), None, true) => format!("{} \u{b7} paused", d.name),
+            (Some(d), None, false) => d.name.clone(),
+            (None, ..) => String::new(),
         };
         ui.set_text(i.name, &label);
+        ui.set_name(i.name, &t.leased.as_ref().map_or_else(|| label.clone(), |who| format!("{label}: {who}")));
     }
 
     fn list_phones(&mut self, ui: &mut Ui, ids: &mut Ids) {
@@ -309,6 +314,32 @@ mod tests {
         state.hear_phone(&mut ui, &mut ids, Said::Ended(Some("The phone is no longer connected.".into())));
         assert!(!state.phone_on_screen() && state.phone_tab.picture.borrow().is_none());
         assert_eq!(state.phone_tab.acts, [PhoneAct::Look]);
+    }
+
+    #[test]
+    fn the_tab_says_when_an_agent_drives_and_its_buttons_still_work() {
+        let (mut ui, mut ids, mut state) = start();
+        let (name, pause, stop) = (ids.phone_tab.name, ids.phone_tab.btn_pause, ids.phone_tab.btn_stop);
+        state.hear_phone(&mut ui, &mut ids, Said::Shown(device("emulator-5554")));
+        assert_eq!((ui.nodes[name].text(), ui.name(name)), ("Pixel 9", Some("Pixel 9")));
+        state.hear_phone(&mut ui, &mut ids, Said::Leased(Some("Fix the list".into())));
+        ui.layout();
+        picture(&mut ui, "phone-agent");
+        assert_eq!(ui.nodes[name].text(), "Pixel 9 \u{b7} agent driving");
+        assert_eq!(ui.name(name), Some("Pixel 9 \u{b7} agent driving: Fix the list"));
+        state.phone_tab.acts.clear();
+        for button in [pause, stop] {
+            assert!(ui.nodes[button].visible && state.handle_phone_tab_click(&mut ui, &mut ids, button));
+        }
+        assert_eq!(std::mem::take(&mut state.phone_tab.acts), [PhoneAct::Pause(true), PhoneAct::Stop]);
+        state.hear_phone(&mut ui, &mut ids, Said::Paused(true));
+        assert_eq!((ui.nodes[name].text(), ui.nodes[pause].text()), ("Pixel 9 \u{b7} agent driving", "Resume"));
+        state.hear_phone(&mut ui, &mut ids, Said::Leased(None));
+        assert_eq!((ui.nodes[name].text(), ui.name(name)), ("Pixel 9 \u{b7} paused", Some("Pixel 9 \u{b7} paused")));
+        // Another phone has nothing of the last one's.
+        state.hear_phone(&mut ui, &mut ids, Said::Leased(Some("Fix the list".into())));
+        state.hear_phone(&mut ui, &mut ids, Said::Shown(device("ZY22")));
+        assert_eq!(ui.nodes[name].text(), "Pixel 9");
     }
 
     #[test]

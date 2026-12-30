@@ -2,9 +2,10 @@
 //! and typing on their way to it.
 
 use crate::controller::HearthApp;
-use crate::phone_screen::{Button, PhoneScreen, Places, Want};
+use crate::phone_screen::{Button, PhoneScreen, Want};
 use crate::ui::phone_tab::PhoneAct;
 use crate::ui::RelayUiState;
+use hearth_core::phone_dev::Places;
 use hyperpane::platform::Ctx;
 use hyperpane::widgets::{Id, Key, Mods, Ui};
 
@@ -59,7 +60,7 @@ impl HearthApp {
             let places = Places { sdk: self.state.config.android_sdk.clone(), emulators: self.state.config.android_emulators.clone() };
             // Other folders in Settings: the next look uses them. It never happens while a phone is shown.
             if self.phone_view.screen.as_ref().is_none_or(|(_, p)| act == PhoneAct::Look && *p != places) {
-                self.phone_view.screen = Some((PhoneScreen::new(places.clone()), places));
+                self.phone_view.screen = Some((PhoneScreen::new(places.clone(), self.paths.clone()), places));
             }
             self.phone_view.ask(match act {
                 PhoneAct::Look => Want::Look,

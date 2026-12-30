@@ -151,6 +151,9 @@ pub struct HearthConfig {
     /// Where Android's own tools are, and its emulators. Blank: where they usually are.
     pub android_sdk: String,
     pub android_emulators: String,
+    /// Agents may also use a real phone by cable, not only emulators. Off until the person turns it on.
+    #[serde(default)]
+    pub phone_usb_for_agents: bool,
     /// The editor code opens in, by name. Blank: what Windows has set, or one that is found.
     pub code_editor: String,
     /// This machine's identity: its name, the projects it offers and an optional session cap.
@@ -279,6 +282,7 @@ impl Default for HearthConfig {
             copies_folder: String::new(),
             android_sdk: String::new(),
             android_emulators: String::new(),
+            phone_usb_for_agents: false,
             code_editor: String::new(),
             machine: crate::machine::MachineConfig::default(),
             gateway: crate::gateway::GatewayConfig::default(),

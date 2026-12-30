@@ -225,6 +225,7 @@ fn may_ask(ours: &str, token: &str, request: &Request) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve::PhoneHolder;
 
     #[test]
     fn the_programs_token_reads_the_queue_and_does_nothing_else() {
@@ -232,6 +233,15 @@ mod tests {
         assert!(!may_ask("theirs", "other", &Request::ReadQueue { all: true }) && !may_ask("theirs", "", &Request::ReadQueue { all: false }));
         for other in [Request::Ping, Request::Status, Request::Shutdown, Request::Gateway { order: GatewayOrder::Look }] {
             assert!(!may_ask("theirs", "theirs", &other), "{other:?}");
+        }
+        // Nor does it see or take the phones that agents work with.
+        let holder = PhoneHolder { session: "s-1".into(), seat: None, name: None, pid: None };
+        for phone in [
+            Request::PhoneAcquire { device: "emulator-5554".into(), holder: holder.clone(), seconds: None },
+            Request::PhoneRelease { device: "emulator-5554".into(), holder },
+            Request::PhoneLeases,
+        ] {
+            assert!(!may_ask("theirs", "theirs", &phone), "{phone:?}");
         }
     }
 }

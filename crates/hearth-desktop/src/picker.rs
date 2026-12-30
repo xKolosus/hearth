@@ -138,10 +138,10 @@ pub fn is_on_screen(window: isize) -> bool {
         #[link(name = "user32")]
         extern "system" {
             fn IsWindowVisible(window: isize) -> i32;
-            fn IsIconic(window: isize) -> i32;
+            fn IsIconic(hwnd: *mut std::ffi::c_void) -> i32;
         }
         // SAFETY: both only read the state of a window; a wrong handle answers 0.
-        unsafe { IsWindowVisible(window) != 0 && IsIconic(window) == 0 }
+        unsafe { IsWindowVisible(window) != 0 && IsIconic(window as *mut std::ffi::c_void) == 0 }
     }
     #[cfg(not(windows))]
     {

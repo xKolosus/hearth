@@ -24,6 +24,7 @@ pub(crate) mod clocks;
 mod composer;
 mod context_menus;
 mod context_menus_actions;
+mod dev_pages;
 mod elsewhere;
 mod feed_folds;
 mod filters;
@@ -94,6 +95,7 @@ mod tests_sections;
 mod live_answer;
 
 pub use site::{focus_address, SiteAct};
+pub use dev_pages::DevPageAct;
 pub use artifact_preview::{
     is_previewable_log,
     build_artifact_preview_modal, handle_artifact_preview_click, is_lightbox_image, is_text_previewable, previewable_in_app,
@@ -583,6 +585,7 @@ fn build_with_config_inner(
         pages: Default::default(),
         phone_tab: phone_tab::PhoneTab::new(phone_shown),
         site: Default::default(),
+        dev_pages: Default::default(),
         sidebar_hidden_manual: false,
         show: SessionShow::Recent,
         only: Vec::new(),
@@ -770,6 +773,9 @@ impl RelayUiState {
         }
         if self.site.open {
             self.close_site(ui, ids);
+        }
+        if self.dev_pages.is_open() {
+            self.deselect_dev_page(ui, ids);
         }
         self.artifact_preview.open_path(path);
         self.artifact_preview.line = line;

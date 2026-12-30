@@ -1,6 +1,7 @@
 //! A website in the Inspector's Pages tab: its address, its buttons and the place its page takes. What it may reach is
-//! Hyperpane's `OnlinePage`'s matter; here is only what the person sees and asks for. No agent opens a website: only
-//! the address field, a link the person clicked, or a link's menu does.
+//! Hyperpane's `OnlinePage`'s matter; here is only what the person sees and asks for. Internet websites stay human-only:
+//! no agent opens one — only the address field, a link the person clicked, or a link's menu does. Localhost dev-server
+//! pages are a separate loopback-only kind handled by `dev_pages.rs`.
 
 use super::*;
 use crate::links::web_address;
@@ -180,12 +181,18 @@ pub(super) fn build_body(ui: &mut Ui, view: Id, ids: &mut SiteIds, p: &Palette, 
 impl RelayUiState {
     /// Something covers the workspace, which takes no keys or clicks then.
     pub fn page_covers(&self) -> bool {
-        self.artifact_preview.covers() || self.site.large
+        self.artifact_preview.covers() || self.site.large || (self.dev_pages.large && self.dev_pages.is_open())
     }
 
     /// Takes away what covers the workspace; a page of the Pages tab goes back there.
     pub fn uncover(&mut self, ui: &mut Ui, ids: &Ids) {
-        if !self.site.large {
+        if self.dev_pages.large && self.dev_pages.is_open() {
+            if self.page_fits_beside(ui, ids) {
+                self.place_dev_page(ui, ids, false);
+            } else {
+                self.deselect_dev_page(ui, ids);
+            }
+        } else if !self.site.large {
             self.close_artifact_preview(ui, ids);
         } else if self.page_fits_beside(ui, ids) {
             self.place_site(ui, ids, false);
@@ -202,10 +209,10 @@ impl RelayUiState {
     /// Its address and buttons are there, whether or not the website opened.
     pub fn site_in_view(&self) -> bool {
         let beside = self.view == ViewMode::Focus && self.show_aux_pane && self.pages.on;
-        self.site.open && !self.lightbox_open && !self.artifact_preview.covers() && (self.site.large || beside)
+        self.site.open && !self.lightbox_open && !self.artifact_preview.covers() && !self.dev_pages.is_open() && (self.site.large || beside)
     }
 
-    /// Opens a website beside the conversation, or large when there is no room for both. An open page gives way.
+    /// Opens a website beside the conversation, or large when there is no room for both. An open page or dev tab gives way.
     pub fn open_site(&mut self, ui: &mut Ui, ids: &Ids, address: &str) {
         if self.lightbox_open {
             self.close_lightbox(ui, ids);
@@ -214,6 +221,9 @@ impl RelayUiState {
             self.close_page(ui, ids);
             ui.set_visible(ids.workspace_body, true);
         }
+        if self.dev_pages.is_open() {
+            self.deselect_dev_page(ui, ids);
+        }
         let large = self.site.large || !self.page_fits_beside(ui, ids);
         self.site = SiteState { open: true, act: Some(SiteAct::Go(address.into())), address: address.into(), loading: true, ..Default::default() };
         ui.set_field_text(ids.pages.site.field, address);
@@ -221,8 +231,19 @@ impl RelayUiState {
     }
 
     /// Opens what the address field says, or says why not.
+    /// Loopback dev-server addresses (`localhost:3000`, `http://127.0.0.1:5173`, `[::1]:8080`) queue a human-owned
+    /// dev page instead of opening `OnlinePage`.
     pub fn submit_site(&mut self, ui: &mut Ui, ids: &Ids) {
-        match typed_address(ui.field_text(ids.pages.site.field)) {
+        let raw = ui.field_text(ids.pages.site.field);
+        if let Some(url) = loopback_address(raw) {
+            ui.focus(None, false);
+            ui.set_field_text(ids.pages.site.field, "");
+            self.site.hint = None;
+            self.dev_pages.acts.push(super::dev_pages::DevPageAct::Open(url));
+            self.sync_site(ui, ids);
+            return;
+        }
+        match typed_address(raw) {
             Ok(address) => {
                 ui.focus(None, false);
                 self.open_site(ui, ids, &address);
@@ -319,7 +340,7 @@ impl RelayUiState {
         let (t, s, p) = (&ids.pages.site, &self.site, &self.palette);
         let note = s.note();
         ui.set_text(t.note, &note);
-        ui.set_visible(t.note, !note.is_empty() && !self.artifact_preview.in_tab());
+        ui.set_visible(t.note, !note.is_empty() && !self.artifact_preview.in_tab() && !self.dev_pages.is_open());
         if !s.open {
             return;
         }
@@ -351,6 +372,21 @@ impl RelayUiState {
             ui.text(t.said, label, Style::new().w(Len::Fill(1.0)));
         }
     }
+}
+
+/// If `raw` is a plain loopback address (`localhost:3000`, `http://127.0.0.1:5173`, `[::1]:8080`), returns its
+/// normalized `http://...` URL so the site bar can route it to a human-owned dev tab.
+fn loopback_address(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    hearth_core::dev_pages::LocalUrl::parse(&candidate, &[]).ok().map(|u| u.as_str().to_string())
 }
 
 fn sentence(words: &str) -> String {
@@ -458,6 +494,9 @@ mod tests {
         assert!(ui.nodes[t.note].text().starts_with("Type a web address"));
         type_address(&mut ui, &ids, &mut state, "localhost:3000");
         assert!(!ui.nodes[t.note].text().contains("Type a web address"));
+        assert!(!state.site.open, "loopback routes to dev pages");
+        assert_eq!(state.dev_pages.acts.pop(), Some(super::dev_pages::DevPageAct::Open("http://localhost:3000/".into())));
+        state.open_site(&mut ui, &ids, "http://192.168.1.10:3000");
         state.site.failed = Some("this address is on this PC or the home network, which websites may not reach from here".into());
         state.site.loading = false;
         state.sync_site(&mut ui, &ids);

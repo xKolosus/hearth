@@ -134,8 +134,9 @@ fn serve_connection(
                 let (status, pid) = gateway.take(order);
                 (Response::Gateway { status, pid }, false)
             }
-            // It changes nothing, and comes every second while a phone waits: the ticker sleeps on.
-            Ok(Envelope { request: request @ Request::ReadQueue { .. }, .. }) => {
+            // These change nothing in the queue, and come every second while a phone waits or the window shows which phones are
+            // in use: the ticker sleeps on.
+            Ok(Envelope { request: request @ (Request::ReadQueue { .. } | Request::PhoneLeases), .. }) => {
                 let resp = service.lock().map(|mut s| s.handle(request, Utc::now()));
                 (resp.unwrap_or_else(|_| Response::error("serve is in a bad state; restart it")), false)
             }
@@ -160,5 +161,51 @@ fn serve_connection(
         if stop {
             return true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anvil::Budget;
+
+    #[test]
+    fn asking_which_phones_are_in_use_does_not_wake_the_ticker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| tmp.path().join(name);
+        let paths = HearthPaths { agy_brain_dir: dir("agy"), claude_projects_dir: dir("claude"), hearth_state_dir: dir("hearth"), code_roots: Vec::new() };
+        std::fs::create_dir_all(&paths.hearth_state_dir).unwrap();
+        let sched = Scheduler::new(Budget::for_machine(6, 16 * 1024), Policy::default());
+        let db = HearthDb::open_path(&dir("hearth.db")).unwrap();
+        let service = Mutex::new(Service::new(sched, db, Box::new(SystemProbe), Box::new(SystemRam), None).unwrap());
+        // The settings of a new folder have it off: it starts nothing.
+        let gateway = GatewayKeeper::start(paths, dir("no-such-program"), 0).unwrap();
+        let (bell, board) = (Bell::default(), ScanBoard::default());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        let place = Room::new(1).enter().unwrap();
+        std::thread::scope(|s| {
+            // It ends with this block, and the connection's thread with it, also when a check fails.
+            let mut caller = caller;
+            s.spawn(|| serve_connection(stream, place, "word", &service, &board, &bell, &gateway));
+            let mut answers = BufReader::new(caller.try_clone().unwrap());
+            let mut ask = |request: Request| {
+                let line = serde_json::to_string(&Envelope { token: "word".into(), request }).unwrap();
+                writeln!(caller, "{line}").unwrap();
+                let mut answer = String::new();
+                answers.read_line(&mut answer).unwrap();
+                serde_json::from_str::<Response>(&answer).unwrap()
+            };
+            let rings = |within: Duration| {
+                let asked = Instant::now();
+                bell.wait(Some(within));
+                asked.elapsed() < within
+            };
+            assert_eq!(ask(Request::PhoneLeases), Response::PhoneLeases { leases: vec![] });
+            assert!(!rings(Duration::from_millis(300)));
+            assert_eq!(ask(Request::Ping), Response::Ok);
+            assert!(rings(Duration::from_secs(20)), "as any other request does");
+        });
     }
 }

@@ -47,8 +47,8 @@ mod syntax;
 mod theme;
 mod turn_log;
 mod ui;
+mod dev_pages;
 mod site_view;
-mod emulator_link;
 mod phone_screen;
 mod phone_view;
 mod web_preview;
@@ -92,6 +92,36 @@ impl HearthApp {
         if self.marked_runs != Some(own) {
             desktop_window::set_mark(ctx.hwnd(), own);
             self.marked_runs = Some(own);
+        }
+    }
+
+    /// Carries out user actions queued by the Pages tab's local-page strip.
+    fn drain_dev_pages_acts(&mut self, ui: &mut Ui) {
+        for act in std::mem::take(&mut self.state.dev_pages.acts) {
+            let err = match act {
+                crate::ui::DevPageAct::Open(url) => match self.dev_pages.human_open(
+                    &url,
+                    hearth_core::dev_pages::Preset::Desktop,
+                    self.state.selected_repo.as_deref(),
+                ) {
+                    Ok(id) => {
+                        self.dev_pages.tick(ui, &mut self.state, &mut self.ids);
+                        self.state.select_dev_page(ui, &mut self.ids, &id);
+                        None
+                    }
+                    Err(f) => Some(f.say),
+                },
+                crate::ui::DevPageAct::Select(id) => self.dev_pages.human_select(Some(&id)).err().map(|f| f.say),
+                crate::ui::DevPageAct::Close(id) => self.dev_pages.human_close(&id).err().map(|f| f.say),
+                crate::ui::DevPageAct::Pin(id, pinned) => self.dev_pages.human_pin(&id, pinned).err().map(|f| f.say),
+                crate::ui::DevPageAct::Viewport(id, vp) => self.dev_pages.human_viewport(&id, vp).err().map(|f| f.say),
+                crate::ui::DevPageAct::Reload(id) => self.dev_pages.human_reload(&id).err().map(|f| f.say),
+                crate::ui::DevPageAct::OpenInBrowser(url) => platform_os::open_in_browser(&url).err(),
+            };
+            if let Some(msg) = err {
+                self.state.toast = Some(msg);
+                self.state.refresh_banner(ui, &self.ids);
+            }
         }
     }
 
@@ -319,6 +349,7 @@ impl HearthApp {
             self.draft_file.save_at_close();
             // Before anything can be sent: a session that is still being answered must be known as busy.
             self.take_up_held_runs(ui);
+            self.dev_pages.start(ctx, &self.base_paths, self.state.palette.is_dark());
             ctx.set_timer(TIMER_TICK, TICK_MS);
             // A tray click that came while this window was still starting.
             self.take_desktop_request(ui);
@@ -392,8 +423,21 @@ impl HearthApp {
             self.site_events(ui, ctx);
             return;
         }
+        if id == dev_pages::TIMER_DEV {
+            self.dev_pages.tick(ui, &mut self.state, &mut self.ids);
+            self.drain_dev_pages_acts(ui);
+            return;
+        }
         if id != TIMER_TICK {
             return;
+        }
+        self.dev_pages.tick(ui, &mut self.state, &mut self.ids);
+        self.drain_dev_pages_acts(ui);
+        let runs = &self.state.runs;
+        self.dev_pages.sweep(&self.state.snapshot.all_sessions, |owner| runs.is_running(owner));
+        if let Some(trouble) = self.dev_pages.take_trouble() {
+            self.state.toast = Some(trouble);
+            self.state.refresh_banner(ui, &self.ids);
         }
         self.drain_background(ui);
         self.drain_setup(ui);
@@ -617,6 +661,7 @@ impl HearthApp {
             }
             UiEvent::Submit(id) if id == self.ids.pages.site.field => {
                 self.state.submit_site(ui, &self.ids);
+                self.drain_dev_pages_acts(ui);
                 self.fit_panels(ui);
             }
             UiEvent::Clicked(id) => {
@@ -637,7 +682,11 @@ impl HearthApp {
                     }
                     return;
                 }
-                if self.state.handle_phone_tab_click(ui, &mut self.ids, id) || self.state.handle_pages_click(ui, &self.ids, id) {
+                if self.state.handle_phone_tab_click(ui, &mut self.ids, id)
+                    || self.state.handle_dev_pages_click(ui, &mut self.ids, id)
+                    || self.state.handle_pages_click(ui, &self.ids, id)
+                {
+                    self.drain_dev_pages_acts(ui);
                     self.fit_panels(ui);
                     return;
                 }
@@ -1103,6 +1152,7 @@ impl App for HearthApp {
         let data = self.base_paths.hearth_state_dir.join("web");
         self.web.placed(ui, &self.state, self.ids.artifact_preview.page, &data, ctx);
         self.site.placed(ui, &mut self.state, self.ids.pages.site.page, &data, ctx);
+        self.dev_pages.placed(ui, &mut self.state, self.ids.pages.dev_pages.slot, ctx);
         self.phone_view.placed(ui, &self.state, self.ids.phone_tab.screen, ctx);
     }
 

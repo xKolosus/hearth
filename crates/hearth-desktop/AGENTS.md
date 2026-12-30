@@ -12,8 +12,8 @@ is seen. Hyperpane draws. Look and sizes: `docs/design-system.md`; tokens in `th
 | A setting | a `Key` in `ui/settings_table.rs` (read, write, `checked`), a line `b.opt(…)` in `ui/build_settings.rs`, a field in `HearthConfig` |
 | Who Does What | `ui/roles.rs` |
 | Phones, other PCs | `controller/phone.rs`, `controller/other_pcs.rs`; `ui/phone_card.rs`, `ui/other_pc_card.rs`, `ui/other_pcs.rs` |
-| The Phone tab | `ui/phone_tab.rs`, `phone_view.rs`, `phone_screen.rs`, `emulator_link.rs` |
-| Agents' pages and websites | `web_preview.rs` (no network at all), `site_view.rs` (internet, never this PC or the home network) |
+| The Phone tab | `ui/phone_tab.rs`, `phone_view.rs`, `phone_screen.rs` (shared link/adb in `hearth-core/src/phone_dev/`) |
+| Agents' pages, local dev pages and websites | `web_preview.rs` (no network), `dev_pages/` & `ui/dev_pages.rs` (loopback only), `site_view.rs` (internet, human-only) |
 | Builds, agent chat, changed files, project files | `ui/builds.rs`, `ui/anvil_page.rs` and `ui/anvil_timeline.rs`; `ui/chat.rs`; `ui/turn_card.rs`, `diff_panel.rs`, `files_tab.rs`, `worktrees_panel.rs` |
 | Closing with an answer running | `close_guard.rs` |
 

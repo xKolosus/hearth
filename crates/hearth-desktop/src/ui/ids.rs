@@ -446,6 +446,7 @@ pub struct RelayUiState {
     pub pages: super::pages::PagesState,
     pub phone_tab: super::phone_tab::PhoneTab,
     pub site: super::site::SiteState,
+    pub dev_pages: super::dev_pages::DevPagesState,
     pub sidebar_hidden_manual: bool,
     /// Which sessions the list and the Gallery show, and whose; none is everyone's.
     pub show: super::filters::SessionShow,

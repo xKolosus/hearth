@@ -3,6 +3,8 @@ mod artifacts;
 mod env;
 mod gateway;
 mod jobs;
+mod page;
+mod phone;
 mod quota;
 mod route;
 mod providers;
@@ -412,6 +414,10 @@ pub enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Open, inspect, drive and screenshot local dev-server pages in Hearth's window (loopback only).
+    Page(page::PageArgs),
+    /// See and drive an Android emulator, or a phone by cable that you allowed: one agent at a time.
+    Phone(phone::PhoneArgs),
     /// Mirror Claude Code statusLine rate_limits to ~/.hearth/claude-quota.json and forward stdin/stdout to a wrapped statusline command.
     StatuslineTee {
         /// Wrapped statusline command and arguments (pass after `--`).
@@ -706,6 +712,14 @@ fn execute_with_engine(cli: Cli, engine: HearthEngine, out: &mut impl Write) -> 
         }
         Cmd::Mail { action } => crate::mail_cmd::cmd_mail(&engine.paths.raw, action, out),
         Cmd::Agents { json, all } => crate::mail_cmd::cmd_agents(&engine.paths.raw, json, all, out),
+        Cmd::Page(args) => page::cmd_page(&engine.paths.raw, args, out),
+        Cmd::Phone(args) => {
+            let code = phone::run(args, &engine.paths.raw);
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         Cmd::Status { quota, json, repo } => {
             status::cmd_status(&engine, cli.demo, quota, json, repo.as_deref(), out)
         }

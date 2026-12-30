@@ -11,6 +11,7 @@ use crate::anvil::{
 };
 use crate::mailbox::{AgentMessage, DeliveryRoute, NewMessage, SessionKey};
 use crate::model::Provider;
+use super::phone_lease::{PhoneHolder, PhoneLease};
 use super::scan::Published;
 use crate::gateway::{GatewayStatus, QueueView};
 use chrono::{DateTime, Utc};
@@ -174,6 +175,19 @@ pub enum Request {
     /// How the gateway for phones stands, once `order` is taken. Answered at once: what changes, changes after it. A
     /// serve older than this answers "bad request".
     Gateway { order: GatewayOrder },
+    /// Takes a phone for `holder`, or renews its lease, for `seconds` from now (at most 900; 120 when not said). Answered
+    /// with the lease that is in force and whether it is the asker's. A serve older than this, or than the two below,
+    /// answers "bad request".
+    PhoneAcquire {
+        device: String,
+        holder: PhoneHolder,
+        #[serde(default)]
+        seconds: Option<u32>,
+    },
+    /// Frees a phone. Refused while somebody else has it; one that nobody has is free already.
+    PhoneRelease { device: String, holder: PhoneHolder },
+    /// Which phones are in use, and by whom.
+    PhoneLeases,
     Shutdown,
 }
 
@@ -272,6 +286,15 @@ pub enum Response {
         /// The program that answers phones, while it runs.
         pid: Option<u32>,
     },
+    PhoneLease {
+        lease: PhoneLease,
+        /// False: somebody else has the phone, and `lease` is theirs.
+        yours: bool,
+    },
+    PhoneLeases {
+        #[serde(default)]
+        leases: Vec<PhoneLease>,
+    },
     Ok,
     Error { message: String },
 }
@@ -356,6 +379,35 @@ mod tests {
         let on = GatewayStatus::On { addresses: vec!["192.168.1.20:7480".parse().unwrap()], encrypted: true };
         let line = serde_json::to_string(&Response::Gateway { status: on, pid: Some(7) }).unwrap();
         assert_eq!(line, r#"{"kind":"gateway","status":{"on":{"addresses":["192.168.1.20:7480"],"encrypted":true}},"pid":7}"#);
+    }
+
+    #[test]
+    fn the_phones_requests_travel_and_short_lines_of_them_read() {
+        let holder = PhoneHolder { session: "s-1".into(), seat: Some("a".into()), name: Some("Fix".into()), pid: Some(7) };
+        let requests = [
+            Request::PhoneAcquire { device: "emulator-5554".into(), holder: holder.clone(), seconds: Some(60) },
+            Request::PhoneRelease { device: "emulator-5554".into(), holder: holder.clone() },
+            Request::PhoneLeases,
+        ];
+        for (request, op) in requests.into_iter().zip(["phone_acquire", "phone_release", "phone_leases"]) {
+            let line = serde_json::to_string(&request).unwrap();
+            assert!(line.starts_with(&format!(r#"{{"op":"{op}""#)), "{line}");
+            assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), request);
+        }
+        let short = r#"{"op":"phone_acquire","device":"ZY22","holder":{"session":"s-1"}}"#;
+        let bare = PhoneHolder { session: "s-1".into(), seat: None, name: None, pid: None };
+        let read = serde_json::from_str::<Request>(short).unwrap();
+        assert_eq!(read, Request::PhoneAcquire { device: "ZY22".into(), holder: bare, seconds: None });
+
+        let since: DateTime<Utc> = "2026-12-30T09:00:00Z".parse().unwrap();
+        let lease = PhoneLease { device: "emulator-5554".into(), holder, id: 3, since, until: since + chrono::Duration::seconds(120) };
+        let replies = [Response::PhoneLease { lease: lease.clone(), yours: false }, Response::PhoneLeases { leases: vec![lease] }];
+        for (reply, kind) in replies.into_iter().zip(["phone_lease", "phone_leases"]) {
+            let line = serde_json::to_string(&reply).unwrap();
+            assert!(line.starts_with(&format!(r#"{{"kind":"{kind}""#)), "{line}");
+            assert_eq!(serde_json::from_str::<Response>(&line).unwrap(), reply);
+        }
+        assert_eq!(serde_json::from_str::<Response>(r#"{"kind":"phone_leases"}"#).unwrap(), Response::PhoneLeases { leases: vec![] });
     }
 
     #[test]

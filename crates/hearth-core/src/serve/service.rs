@@ -7,6 +7,7 @@ use super::external_lock::{parse_lock_line, LockSource};
 use super::focus_notes::{self, Moment};
 use super::job_tree::{JobTrees, SystemJobTrees, TreeEnd};
 use super::mail_desk;
+use super::phone_lease::PhoneLeaseBook;
 use super::protocol::{HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 use super::tree_ender::{EndOn, TreeEnder};
 use crate::anvil::{
@@ -16,7 +17,7 @@ use crate::anvil::{
 use crate::db::HearthDb;
 use crate::gateway::QueueView;
 use crate::mailbox::{SenderCheck, SenderRegistry};
-use crate::os::random_token;
+use crate::os::{pid_state, random_token};
 use chrono::{DateTime, Duration, Utc};
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -80,6 +81,8 @@ pub struct Service {
     awake_at: Option<DateTime<Utc>>,
     /// A job came to wait or to run since this was last asked for: programs that only wait for a message are in its way.
     needs_room: bool,
+    /// Which session uses which phone. Only in memory, and no reason to tick: a lease outlives no restart.
+    phone_leases: PhoneLeaseBook,
 }
 
 impl Service {
@@ -134,6 +137,7 @@ impl Service {
             mail_moves: 0,
             awake_at: None,
             needs_room: false,
+            phone_leases: PhoneLeaseBook::default(),
             saved_focus: book,
             backfilled,
             ender: TreeEnder::new(Arc::new(SystemJobTrees), EndOn::HelperThread),
@@ -372,6 +376,17 @@ impl Service {
                 None => Response::error("the queue cannot be read now"),
             },
             Request::Gateway { .. } => Response::error("the gateway is not the queue's"),
+            Request::PhoneAcquire { device, holder, seconds } => {
+                match self.phone_leases.acquire(&device, holder, seconds, now, pid_state) {
+                    Ok((lease, yours)) => Response::PhoneLease { lease, yours },
+                    Err(why) => Response::error(why),
+                }
+            }
+            Request::PhoneRelease { device, holder } => match self.phone_leases.release(&device, holder, now, pid_state) {
+                Ok(()) => Response::Ok,
+                Err(why) => Response::error(why),
+            },
+            Request::PhoneLeases => Response::PhoneLeases { leases: self.phone_leases.leases(now, pid_state) },
         }
     }
 

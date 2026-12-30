@@ -30,6 +30,7 @@ pub struct PagesIds {
     pub(crate) link_row: Id,
     pub(crate) link_text: Id,
     pub btn_link: Id,
+    pub dev_pages: super::dev_pages::DevPagesIds,
     pub site: super::site::SiteIds,
     pub btn_all: Id,
     pub btn_large: Id,
@@ -53,6 +54,7 @@ pub struct PagesState {
     pub changed: Option<usize>,
     session: Option<String>,
     count: usize,
+    html_pages: Vec<AuxFileRow>,
     sig: Option<u64>,
 }
 
@@ -80,6 +82,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: [Id; 3], p: &Palette, f: 
     ui.set_visible(files, false);
     let view = ui.column(side, Style::new().w(Len::Fill(1.0)).h(Len::Fill(1.0)));
     ui.set_name(view, "Pages of this session");
+    let dev_pages = super::dev_pages::build_dev_pages(ui, view, p, f);
     let mut site = super::site::build_site(ui, view, p, f);
     let list = ui.list(
         view,
@@ -128,7 +131,7 @@ pub(super) fn build_pages(ui: &mut Ui, side: Id, tabs: [Id; 3], p: &Palette, f: 
     ui.set_visible(open, false);
     ui.set_visible(note, false);
     ui.set_visible(btn_page, false);
-    PagesIds { tab_session: tabs[0], tab_changes: tabs[1], changes, changes_none, files, tab_pages: tabs[2], view, list, open, name, note, slot, link_row, link_text, btn_link, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
+    PagesIds { tab_session: tabs[0], tab_changes: tabs[1], changes, changes_none, files, tab_pages: tabs[2], view, list, open, name, note, slot, link_row, link_text, btn_link, dev_pages, site, btn_all, btn_large, btn_page, btn_browser, btn_close, rows: Vec::new() }
 }
 
 /// Hangs `id` under another parent, as its child number `at`.
@@ -152,9 +155,13 @@ pub(super) fn is_page(path: &Path) -> bool {
 }
 
 impl RelayUiState {
-    /// A page, a website or the changes are open in the tab, so the Inspector takes a page's width.
+    /// A page, a website, a local dev page or the changes are open in the tab, so the Inspector takes a page's width.
     pub fn page_beside(&self) -> bool {
-        self.pages.changes || self.pages.on && (self.artifact_preview.in_tab() || (self.site.open && !self.site.large))
+        self.pages.changes
+            || self.pages.on
+                && (self.artifact_preview.in_tab()
+                    || (self.site.open && !self.site.large)
+                    || (self.dev_pages.is_open() && !self.dev_pages.large))
     }
 
     /// Whether the engine should run the preview's page: also while its tab is behind the Session one, so coming back
@@ -165,7 +172,10 @@ impl RelayUiState {
 
     /// Whether that page is on screen now.
     pub fn page_on_screen(&self) -> bool {
-        self.page_wanted() && !self.lightbox_open && (!self.artifact_preview.in_tab() || (self.aux_shows() && self.pages.on))
+        self.page_wanted()
+            && !self.lightbox_open
+            && (!self.artifact_preview.in_tab()
+                || (self.aux_shows() && self.pages.on && !self.site.open && !self.dev_pages.is_open()))
     }
 
     /// The Changes tab can be seen now, with the changes in it.
@@ -256,7 +266,8 @@ impl RelayUiState {
     /// The tabs' look, which part of the tab shows, and the preview's body in the place it belongs to.
     pub(super) fn sync_pages(&self, ui: &mut Ui, ids: &Ids) {
         let (p, t, beside) = (&self.palette, &ids.pages, self.artifact_preview.in_tab());
-        let count = self.pages.count;
+        let dev_open = self.dev_pages.is_open();
+        let count = self.pages.count + self.dev_pages.tabs.len();
         let pages = if count == 0 { "Pages".to_string() } else { format!("Pages {count}") };
         ui.set_text(t.tab_pages, &pages);
         // The count needs the width that the tab has only while it is open.
@@ -275,21 +286,22 @@ impl RelayUiState {
         ui.set_visible(t.changes, self.pages.changes && !self.pages.files);
         ui.set_visible(t.files, self.pages.changes && self.pages.files);
         self.sync_phone(ui, ids);
-        ui.set_visible(t.view, self.pages.on || self.site.large);
-        ui.set_visible(t.list, !beside && !self.site.open);
-        ui.set_visible(t.site.field_row, !beside);
+        ui.set_visible(t.view, self.pages.on || self.site.large || (self.dev_pages.large && dev_open));
+        ui.set_visible(t.list, !beside && !self.site.open && !dev_open);
+        ui.set_visible(t.site.field_row, !beside && !dev_open);
         for id in [t.site.bar, t.site.body] {
             ui.set_visible(id, self.site.open);
         }
         ui.set_visible(t.open, beside);
         ui.set_text(t.name, &self.artifact_preview.title);
-        ui.set_visible(t.btn_all, count > 1);
+        ui.set_visible(t.btn_all, self.pages.count > 1 || !self.dev_pages.tabs.is_empty());
         let (a, parent, at) = (&ids.artifact_preview, if beside { t.slot } else { ids.artifact_preview.card }, if beside { 0 } else { BODY_AT });
         for (i, id) in [t.link_row, a.body_scroll, a.page_box].into_iter().enumerate() {
             hang(ui, id, parent, at + i);
         }
         ui.set_text(a.btn_close, if self.artifact_preview.place == PreviewPlace::FromTab { "Smaller · Esc" } else { "Close · Esc" });
         self.sync_web_note(ui, ids);
+        self.sync_dev_pages(ui, ids);
         self.sync_site(ui, ids);
     }
 
@@ -309,7 +321,7 @@ impl RelayUiState {
         }
     }
 
-    /// Lists the session's pages; drawn again only when they changed. A page of another session closes.
+    /// Lists the session's pages; drawn again only when they changed. A page of another session closes; dev tabs stay.
     pub(super) fn render_pages(&mut self, ui: &mut Ui, ids: &mut Ids, files: &[AuxFileRow]) {
         if self.pages.session != self.selected_session_id {
             self.pages.session = self.selected_session_id.clone();
@@ -317,12 +329,12 @@ impl RelayUiState {
                 self.close_page(ui, ids);
             }
             // Nobody asked to see that this one has none.
-            if self.pages.on && !files.iter().any(|r| r.openable && is_page(&r.path)) {
+            if self.pages.on && !files.iter().any(|r| r.openable && is_page(&r.path)) && self.dev_pages.tabs.is_empty() {
                 self.pages.on = false;
                 self.sync_pages(ui, ids);
             }
         }
-        let pages: Vec<&AuxFileRow> = files.iter().filter(|r| r.openable && is_page(&r.path)).collect();
+        let pages: Vec<AuxFileRow> = files.iter().filter(|r| r.openable && is_page(&r.path)).cloned().collect();
         let mut h = DefaultHasher::new();
         for r in &pages {
             (&r.path, &r.label, r.when).hash(&mut h);
@@ -333,11 +345,38 @@ impl RelayUiState {
         }
         self.pages.sig = sig;
         self.pages.count = pages.len();
+        self.pages.html_pages = pages;
+        self.rebuild_pages_list(ui, ids);
+        self.sync_pages(ui, ids);
+    }
+
+    /// Rebuilds the Pages tab list with open `"Local pages"` above the session's HTML artifact pages.
+    pub(super) fn rebuild_pages_list(&mut self, ui: &mut Ui, ids: &mut Ids) {
         let (p, f, now) = (self.palette, fonts(), Utc::now());
         let list = ids.pages.list;
         ui.clear(list);
         ids.pages.rows.clear();
-        if pages.is_empty() {
+
+        let dev_tabs = self.dev_pages.tabs.clone();
+        super::dev_pages::append_local_pages_list(
+            ui,
+            ids,
+            list,
+            &dev_tabs,
+            self.selected_session_id.as_deref(),
+            p,
+            &f,
+        );
+
+        let pages = &self.pages.html_pages;
+        if !dev_tabs.is_empty() && !pages.is_empty() {
+            ui.text(
+                list,
+                Label::new("SESSION PAGES", f.sans_semi, TEXT_HEADER, p.muted),
+                Style::new().pad(6.0, 10.0, 6.0, 2.0),
+            );
+        }
+        if pages.is_empty() && dev_tabs.is_empty() {
             let label = Label::new("Pages this session makes show here.", f.sans, TEXT_SECONDARY, p.body);
             ui.text(list, label, Style::new().pad(6.0, 8.0, 6.0, 8.0));
         }
@@ -356,7 +395,6 @@ impl RelayUiState {
             let more = format!("+{} older, in the Gallery", pages.len() - MAX_PAGES);
             ui.text(list, Label::new(&more, f.sans, TEXT_SECONDARY, p.muted), Style::new().pad(10.0, 4.0, 10.0, 4.0));
         }
-        self.sync_pages(ui, ids);
     }
 
     /// Takes the tabs' and the Pages tab's clicks. True when it was one.

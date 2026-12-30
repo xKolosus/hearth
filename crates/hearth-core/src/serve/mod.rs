@@ -13,6 +13,7 @@ mod job_tree;
 mod mail_away;
 mod mail_desk;
 mod mail_waker;
+mod phone_lease;
 mod protocol;
 mod quota_refresh;
 mod rules;
@@ -32,6 +33,8 @@ mod mail_away_tests;
 #[cfg(test)]
 mod mail_waker_tests;
 #[cfg(test)]
+mod phone_lease_tests;
+#[cfg(test)]
 mod service_tests;
 
 pub use build_lock::{lock_line, other_lock_held, remove_if_slot, slot_marker, try_take, written_by_anvil, Taken};
@@ -40,6 +43,8 @@ pub use endpoint::{endpoint_path, Endpoint};
 pub use external_lock::{effective_build_lock, parse_lock_line, LockFile, LockSource};
 pub use gateway_keeper::{GatewayKeeper, GATEWAY_PROGRAM};
 pub use job_tree::{slot_job_name, JobTrees, SystemJobTrees, TreeEnd};
+pub(crate) use phone_lease::is_device_name;
+pub use phone_lease::{conflict_message, normalize_device, PhoneHolder, PhoneLease, PhoneLeaseBook, MAX_TTL_SECS, TTL_SECS};
 pub use protocol::{Envelope, GatewayOrder, HoldAge, Request, Response, SlotAsk, SlotView, StatusView};
 pub use scan::{lock_state, LockState, Published, ScanBoard, MAX_WAIT};
 pub use server::serve;

@@ -1,20 +1,26 @@
 //! A phone in the window: an emulator of this PC, or a real phone by cable that the person picked, through the Android
 //! SDK's own `adb` and `emulator`, hidden, on threads of its own.
 //!
-//! An emulator sends its screen each time it changes and feels a finger as it moves (`emulator_link`). A real phone, or an
+//! An emulator sends its screen each time it changes and feels a finger as it moves (`phone_dev::link`). A real phone, or an
 //! emulator without that door, is asked for one picture after the other and gets each touch once it is over. Nothing is
 //! sent or asked for while the tab is hidden. An emulator that Hearth started ends with Hearth; one that ran before is
 //! left running.
+//!
+//! An agent may use the shown phone at the same time (`hearth phone`): serve knows who does. Hearth then does not pause it
+//! by itself. The person's own clicks, Pause and Close always work.
 
-use crate::emulator_link::{self, door, Link, Picture, VmState};
-use hearth_core::hide_console_window;
+use hearth_core::os::pid_state;
+use hearth_core::phone_dev::running::{self, door};
+use hearth_core::phone_dev::{adb_path, emulator_path, find_sdk, tool, Device, Link, Phones, Picture, Places, VmState};
+use hearth_core::serve::{endpoint_path, normalize_device, Client, Endpoint, PhoneHolder, Request, Response};
+use hearth_core::HearthPaths;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A phone's first start on a slow PC takes minutes.
@@ -23,33 +29,14 @@ const LONGEST_START: Duration = Duration::from_secs(600);
 const CLEAN_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 /// Pause a Hearth-started emulator once the Phone tab has been hidden this long so it uses zero idle CPU.
 const AUTO_PAUSE_AFTER: Duration = Duration::from_secs(5);
+/// How often serve is asked who uses the shown phone, and how long it may take to answer.
+const LEASE_POLL: Duration = Duration::from_secs(2);
+const SERVE_ANSWERS_WITHIN: Duration = Duration::from_secs(2);
 /// Pictures alike in a row until it asks only now and then.
 const STILL_AFTER: u32 = 6;
 const STILL_EVERY: Duration = Duration::from_millis(700);
 /// Larger than any phone's screen.
 const MAX_SIDE: usize = 6_000;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub serial: String,
-    pub name: String,
-}
-
-impl Device {
-    pub fn is_emulator(&self) -> bool {
-        self.serial.starts_with("emulator-")
-    }
-}
-
-/// What can be shown on this PC.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Phones {
-    /// `None`: this PC has no Android SDK that Hearth finds.
-    pub sdk: Option<PathBuf>,
-    pub connected: Vec<Device>,
-    /// The emulators that can be started, by name.
-    pub emulators: Vec<String>,
-}
 
 pub enum Said {
     Phones(Phones),
@@ -58,6 +45,8 @@ pub enum Said {
     Shown(Device),
     /// Whether the shown emulator's VM is paused by the person.
     Paused(bool),
+    /// The agent that uses the shown phone, as people call it; `None` once nobody does.
+    Leased(Option<String>),
     /// Nothing is shown any more; and why, when that was not asked for.
     Ended(Option<String>),
 }
@@ -109,13 +98,6 @@ impl Button {
     }
 }
 
-/// Where the SDK and its emulators are, when the settings say so.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Places {
-    pub sdk: String,
-    pub emulators: String,
-}
-
 pub struct PhoneScreen {
     want: Sender<Want>,
     pub said: Receiver<Said>,
@@ -132,6 +114,12 @@ struct Watch {
     paused: AtomicBool,
     /// Automatically paused while the tab was hidden: resumes immediately when the tab returns.
     auto_paused: AtomicBool,
+    /// An agent uses it, as far as serve said: it is not paused by itself.
+    leased: AtomicBool,
+    /// The person had paused it when an agent came: it is paused again after the agent, unless the person used it since.
+    pause_after_lease: AtomicBool,
+    /// Held by whoever pauses or wakes the phone and notes it above: three threads do.
+    turn: Mutex<()>,
     /// Rises when another phone is shown or none: the picture thread of an earlier one ends.
     round: AtomicU64,
     /// The person touched it: pictures come at once again.
@@ -142,14 +130,34 @@ struct Watch {
     side: AtomicU32,
 }
 
+impl Watch {
+    fn turn(&self) -> MutexGuard<'_, ()> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_round(&self, round: u64) -> bool {
+        self.round.load(SeqCst) == round
+    }
+
+    /// Another phone is shown, or none: what was noted of the last one goes, and its threads end.
+    fn next_round(&self, is_own_emulator: bool) -> u64 {
+        let _turn = self.turn();
+        self.own_emulator.store(is_own_emulator, SeqCst);
+        for noted in [&self.paused, &self.auto_paused, &self.leased, &self.pause_after_lease] {
+            noted.store(false, SeqCst);
+        }
+        self.round.fetch_add(1, SeqCst) + 1
+    }
+}
+
 impl PhoneScreen {
-    pub fn new(places: Places) -> PhoneScreen {
+    pub fn new(places: Places, paths: HearthPaths) -> PhoneScreen {
         let (want, wants) = mpsc::channel();
         let (say, said) = mpsc::channel();
         let watch = Arc::new(Watch::default());
         let w = watch.clone();
         std::thread::spawn(move || {
-            Hand { places, say, watch: w, sdk: None, shown: None, link: None, down: None, started: None, started_serial: None }.work(wants)
+            Hand { places, paths, say, watch: w, sdk: None, shown: None, link: None, down: None, started: None, started_serial: None }.work(wants)
         });
         PhoneScreen { want, said, watch }
     }
@@ -174,6 +182,7 @@ impl PhoneScreen {
 
 struct Hand {
     places: Places,
+    paths: HearthPaths,
     say: Sender<Said>,
     watch: Arc<Watch>,
     sdk: Option<PathBuf>,
@@ -240,10 +249,7 @@ impl Hand {
                 }
                 Want::Pause(on) => self.set_paused(on),
                 Want::Stop => {
-                    self.watch.round.fetch_add(1, SeqCst);
-                    self.watch.own_emulator.store(false, SeqCst);
-                    self.watch.paused.store(false, SeqCst);
-                    self.watch.auto_paused.store(false, SeqCst);
+                    self.watch.next_round(false);
                     (self.shown, self.link) = (None, None);
                     self.end_started();
                     let _ = self.say.send(Said::Ended(None));
@@ -251,7 +257,7 @@ impl Hand {
             }
         }
         // The window is gone.
-        self.watch.round.fetch_add(1, SeqCst);
+        self.watch.next_round(false);
         self.end_started();
     }
 
@@ -283,25 +289,25 @@ impl Hand {
     /// The shown phone's screen, as `wm size` tells it: the last line is the one in force.
     fn pixels(&self) -> Option<(u32, u32)> {
         let (sdk, d) = (self.sdk.as_ref()?, self.shown.as_ref()?);
-        screen_size(&run(&mut tool(&adb(sdk), &["-s", &d.serial, "shell", "wm", "size"]), 10).ok()?)
+        screen_size(&run(&mut tool(&adb_path(sdk), &["-s", &d.serial, "shell", "wm", "size"]), 10).ok()?)
     }
 
     fn look(&mut self) -> Phones {
         self.sdk = find_sdk(&self.places.sdk);
         let Some(sdk) = &self.sdk else { return Phones::default() };
-        let listed = run(&mut tool(&adb(sdk), &["devices", "-l"]), 15).unwrap_or_default();
+        let listed = run(&mut tool(&adb_path(sdk), &["devices", "-l"]), 15).unwrap_or_default();
         let emulators = run(&mut self.emulator(sdk, &["-list-avds"]), 15).unwrap_or_default();
         // The emulator writes its own notes on the same output; a name has no spaces.
         let names = emulators.lines().map(str::trim).filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)));
         let mut connected = devices(&listed);
         for d in &mut connected {
-            d.name = emulator_link::name(&d.serial).unwrap_or(std::mem::take(&mut d.name));
+            d.name = running::name(&d.serial).unwrap_or(std::mem::take(&mut d.name));
         }
         Phones { sdk: Some(sdk.clone()), connected, emulators: names.map(str::to_string).collect() }
     }
 
     fn emulator(&self, sdk: &Path, args: &[&str]) -> Command {
-        let mut c = tool(&sdk.join("emulator").join(if cfg!(windows) { "emulator.exe" } else { "emulator" }), args);
+        let mut c = tool(&emulator_path(sdk), args);
         c.env("ANDROID_HOME", sdk);
         if !self.places.emulators.trim().is_empty() {
             c.env("ANDROID_AVD_HOME", self.places.emulators.trim());
@@ -310,7 +316,7 @@ impl Hand {
     }
 
     fn start(&mut self, name: &str) -> Result<(), String> {
-        self.watch.round.fetch_add(1, SeqCst);
+        self.watch.next_round(false);
         self.end_started();
         let phones = self.look();
         let sdk = phones.sdk.ok_or("This PC has no Android SDK that Hearth finds.")?;
@@ -326,9 +332,9 @@ impl Hand {
             if let Ok(Some(_)) = child.lock().unwrap_or_else(PoisonError::into_inner).try_wait() {
                 return Err("The phone ended while it started. Another program may be using it, or this PC lacks memory.".into());
             }
-            let listed = run(&mut tool(&adb(&sdk), &["devices", "-l"]), 15).unwrap_or_default();
+            let listed = run(&mut tool(&adb_path(&sdk), &["devices", "-l"]), 15).unwrap_or_default();
             let Some(new) = devices(&listed).into_iter().find(|d| d.is_emulator() && !before.contains(&d.serial)) else { continue };
-            let up = run(&mut tool(&adb(&sdk), &["-s", &new.serial, "shell", "getprop", "sys.boot_completed"]), 15);
+            let up = run(&mut tool(&adb_path(&sdk), &["-s", &new.serial, "shell", "getprop", "sys.boot_completed"]), 15);
             if up.is_ok_and(|t| t.trim() == "1") {
                 self.started_serial = Some(new.serial.clone());
                 self.show(Device { name: name.to_string(), ..new });
@@ -343,50 +349,60 @@ impl Hand {
             self.sdk = find_sdk(&self.places.sdk);
         }
         let Some(sdk) = self.sdk.clone() else { return };
-        let round = self.watch.round.fetch_add(1, SeqCst) + 1;
-        let own = self.started_serial.as_deref() == Some(device.serial.as_str());
-        self.watch.own_emulator.store(own, SeqCst);
-        self.watch.paused.store(false, SeqCst);
-        self.watch.auto_paused.store(false, SeqCst);
+        let round = self.watch.next_round(self.started_serial.as_deref() == Some(device.serial.as_str()));
         *self.watch.picture.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.shown = Some(device.clone());
         self.link = door(&device.serial).and_then(|d| Link::open(&d).ok()).zip(self.pixels());
         let _ = self.say.send(Said::Shown(device.clone()));
+        let phone = || ShownPhone { serial: device.serial.clone(), paths: self.paths.clone(), serve: None };
+        let (mut leased, mut hidden) = (phone(), phone());
+        let (say, watch) = (self.say.clone(), self.watch.clone());
+        std::thread::spawn(move || watch_lease(&watch, &say, round, &mut leased));
         let (say, watch) = (self.say.clone(), self.watch.clone());
         let live = self.link.is_some();
         std::thread::spawn(move || {
             // A door that shuts while the emulator still runs: the slow way takes over.
             if live {
-                live_pictures(&device.serial, &watch, round);
+                live_pictures(&device.serial, &watch, round, &mut hidden);
             }
-            pictures(&adb(&sdk), &device.serial, &say, &watch, round);
+            pictures(&adb_path(&sdk), &device.serial, &say, &watch, round);
         });
     }
 
-    fn set_paused(&mut self, on: bool) {
-        let Some(serial) = self.shown.as_ref().filter(|d| d.is_emulator()).map(|d| d.serial.clone()) else { return };
+    /// What the person asked for holds, also while an agent uses the phone and after it.
+    fn set_paused(&self, on: bool) {
+        let Some(device) = self.shown.as_ref().filter(|d| d.is_emulator()) else { return };
+        let _turn = self.watch.turn();
         self.watch.auto_paused.store(false, SeqCst);
+        self.watch.pause_after_lease.store(false, SeqCst);
         if on {
             self.watch.paused.store(true, SeqCst);
-            if pause_vm(&serial) {
+            if running::pause(&device.serial) {
                 let _ = self.say.send(Said::Paused(true));
             } else {
                 self.watch.paused.store(false, SeqCst);
             }
         } else {
-            let _ = resume_vm(&serial);
+            let _ = running::wake(&device.serial);
             self.watch.paused.store(false, SeqCst);
             let _ = self.say.send(Said::Paused(false));
         }
     }
 
-    fn wake_if_paused(&mut self) {
-        if self.watch.paused.load(SeqCst) {
-            self.set_paused(false);
-        } else if self.watch.auto_paused.swap(false, SeqCst) {
-            if let Some(serial) = self.shown.as_ref().filter(|d| d.is_emulator()).map(|d| d.serial.as_str()) {
-                let _ = resume_vm(serial);
-            }
+    /// The person uses the phone: it goes on, and is not paused again after an agent.
+    fn wake_if_paused(&self) {
+        let _turn = self.watch.turn();
+        self.watch.pause_after_lease.store(false, SeqCst);
+        let was_paused = self.watch.paused.load(SeqCst);
+        if !self.watch.auto_paused.swap(false, SeqCst) && !was_paused {
+            return;
+        }
+        if let Some(device) = &self.shown {
+            let _ = running::wake(&device.serial);
+        }
+        if was_paused {
+            self.watch.paused.store(false, SeqCst);
+            let _ = self.say.send(Said::Paused(false));
         }
     }
 
@@ -394,7 +410,7 @@ impl Hand {
         if let (Some(sdk), Some(d)) = (&self.sdk, &self.shown) {
             let mut all = vec!["-s", d.serial.as_str(), "shell", "input"];
             all.extend(args);
-            let _ = run(&mut tool(&adb(sdk), &all), 10);
+            let _ = run(&mut tool(&adb_path(sdk), &all), 10);
             self.watch.touched.store(true, SeqCst);
         }
     }
@@ -405,15 +421,9 @@ impl Hand {
         let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
         // Ask QEMU to shut down cleanly first so QuickBoot saves its snapshot (next start ~30 s instead of 3 min).
         if let Some(serial) = serial.as_deref() {
-            let asked = door(serial)
-                .and_then(|d| Link::open(&d).ok())
-                .is_some_and(|mut link| {
-                    let _ = link.set_vm_state(VmState::Running);
-                    link.set_vm_state(VmState::Shutdown).is_ok()
-                });
-            if !asked {
+            if !running::shutdown(serial) {
                 if let Some(sdk) = &self.sdk {
-                    let _ = run(&mut tool(&adb(sdk), &["-s", serial, "emu", "kill"]), 5);
+                    let _ = run(&mut tool(&adb_path(sdk), &["-s", serial, "emu", "kill"]), 5);
                 }
             }
             let deadline = Instant::now() + CLEAN_SHUTDOWN_WAIT;
@@ -457,9 +467,165 @@ fn screen_size(said: &str) -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// Who uses a phone, as serve knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Use {
+    Free,
+    /// An agent, as people call it.
+    By(String),
+    /// Serve runs and did not say: somebody may be at it.
+    Unclear,
+}
+
+/// The shown phone, for the threads that pause and wake it by themselves.
+trait Pausable {
+    fn who(&mut self) -> Use;
+    fn pause(&mut self) -> bool;
+    /// False: it is still paused.
+    fn wake(&mut self) -> bool;
+    fn runs(&mut self) -> bool;
+}
+
+struct ShownPhone {
+    serial: String,
+    paths: HearthPaths,
+    /// Kept from one question to the next. Serve is never started for it: without one, nobody uses a phone.
+    serve: Option<Client>,
+}
+
+impl Pausable for ShownPhone {
+    fn who(&mut self) -> Use {
+        let ask = |serve: &mut Client| serve.call(Request::PhoneLeases).ok();
+        let mut said = self.serve.as_mut().and_then(ask);
+        if said.is_none() {
+            // Serve may have started again since the last question.
+            self.serve = Client::connect_within(&self.paths, SERVE_ANSWERS_WITHIN).ok();
+            said = self.serve.as_mut().and_then(ask);
+        }
+        match said {
+            Some(said) => use_in(said, &self.serial),
+            None => {
+                self.serve = None;
+                if serve_is_gone(&self.paths) { Use::Free } else { Use::Unclear }
+            }
+        }
+    }
+
+    fn pause(&mut self) -> bool {
+        running::pause(&self.serial)
+    }
+
+    fn wake(&mut self) -> bool {
+        running::wake(&self.serial).is_ok()
+    }
+
+    fn runs(&mut self) -> bool {
+        running::state(&self.serial) == Some(VmState::Running)
+    }
+}
+
+fn use_in(said: Response, serial: &str) -> Use {
+    match said {
+        Response::PhoneLeases { leases } => {
+            let device = normalize_device(serial).unwrap_or_else(|_| serial.to_string());
+            leases.iter().find(|l| l.device == device).map_or(Use::Free, |l| Use::By(holder_name(&l.holder)))
+        }
+        // A serve from before phones had leases gave none.
+        Response::Error { message } if message.starts_with("bad request") => Use::Free,
+        _ => Use::Unclear,
+    }
+}
+
+fn holder_name(holder: &PhoneHolder) -> String {
+    let said = holder.name.as_ref().or(holder.seat.as_ref());
+    said.cloned().unwrap_or_else(|| holder.session.chars().take(8).collect())
+}
+
+/// Whether no serve runs. One that was ended by force leaves its note behind.
+fn serve_is_gone(paths: &HearthPaths) -> bool {
+    match Endpoint::read(paths) {
+        Some(serve) => pid_state(serve.pid) == Some(false),
+        None => !endpoint_path(paths).exists(),
+    }
+}
+
+/// Pauses a phone unless somebody uses it. An agent can come between the question and the pause, and finds the phone running
+/// just before it stops: so it is asked again afterwards, and the phone woken. True: it is paused now.
+fn pause_unless_used(phone: &mut impl Pausable) -> bool {
+    if phone.who() != Use::Free || !phone.pause() {
+        return false;
+    }
+    phone.who() == Use::Free || !phone.wake()
+}
+
+/// Pauses the emulator Hearth started once it was out of sight for a while and no agent uses it.
+fn rest_while_hidden(watch: &Watch, round: u64, since: &mut Option<Instant>, now: Instant, phone: &mut impl Pausable) {
+    if !watch.own_emulator.load(SeqCst) || watch.auto_paused.load(SeqCst) || watch.leased.load(SeqCst) {
+        *since = None;
+        return;
+    }
+    if now.duration_since(*since.get_or_insert(now)) < AUTO_PAUSE_AFTER {
+        return;
+    }
+    // Not paused: it is tried again after the same time.
+    *since = None;
+    let _turn = watch.turn();
+    if watch.is_round(round) && pause_unless_used(phone) {
+        watch.auto_paused.store(true, SeqCst);
+    }
+}
+
+/// Asks serve who uses the shown phone until another round begins.
+fn watch_lease(watch: &Watch, say: &Sender<Said>, round: u64, phone: &mut impl Pausable) {
+    let mut known = None;
+    while watch.is_round(round) {
+        if watch.seen.load(SeqCst) || watch.own_emulator.load(SeqCst) {
+            follow_lease(watch, say, round, &mut known, phone);
+        }
+        let asked = Instant::now();
+        while asked.elapsed() < LEASE_POLL && watch.is_round(round) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Asks once. A phone that the person paused runs while an agent uses it, and is paused again after that.
+fn follow_lease(watch: &Watch, say: &Sender<Said>, round: u64, known: &mut Option<String>, phone: &mut impl Pausable) {
+    let now = match phone.who() {
+        Use::Unclear => return,
+        Use::Free => None,
+        Use::By(name) => Some(name),
+    };
+    let _turn = watch.turn();
+    if !watch.is_round(round) {
+        return;
+    }
+    let is_new = known.is_none() && now.is_some();
+    if *known != now {
+        watch.leased.store(now.is_some(), SeqCst);
+        let _ = say.send(Said::Leased(now.clone()));
+        *known = now;
+    }
+    if known.is_some() {
+        if watch.auto_paused.load(SeqCst) && phone.wake() {
+            watch.auto_paused.store(false, SeqCst);
+        }
+        // Paused by the person in the middle of it, it stays so until the agent goes on, which wakes it.
+        if watch.paused.load(SeqCst) && ((is_new && phone.wake()) || phone.runs()) {
+            watch.paused.store(false, SeqCst);
+            watch.pause_after_lease.store(true, SeqCst);
+            let _ = say.send(Said::Paused(false));
+        }
+    } else if watch.pause_after_lease.load(SeqCst) && pause_unless_used(phone) {
+        watch.pause_after_lease.store(false, SeqCst);
+        watch.paused.store(true, SeqCst);
+        let _ = say.send(Said::Paused(true));
+    }
+}
+
 /// The emulator's screen as it changes, until another round begins or its door shuts.
-fn live_pictures(serial: &str, watch: &Watch, round: u64) {
-    let current = || watch.round.load(SeqCst) == round;
+fn live_pictures(serial: &str, watch: &Watch, round: u64, phone: &mut impl Pausable) {
+    let current = || watch.is_round(round);
     let mut hidden_since: Option<Instant> = None;
     while current() {
         if watch.paused.load(SeqCst) {
@@ -468,18 +634,16 @@ fn live_pictures(serial: &str, watch: &Watch, round: u64) {
             continue;
         }
         if !watch.seen.load(SeqCst) {
-            if watch.own_emulator.load(SeqCst) && !watch.auto_paused.load(SeqCst) {
-                let since = *hidden_since.get_or_insert_with(Instant::now);
-                if since.elapsed() >= AUTO_PAUSE_AFTER && pause_vm(serial) {
-                    watch.auto_paused.store(true, SeqCst);
-                }
-            }
+            rest_while_hidden(watch, round, &mut hidden_since, Instant::now(), phone);
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
         hidden_since = None;
-        if watch.auto_paused.swap(false, SeqCst) {
-            let _ = resume_vm(serial);
+        if watch.auto_paused.load(SeqCst) {
+            let _turn = watch.turn();
+            if watch.auto_paused.swap(false, SeqCst) {
+                phone.wake();
+            }
         }
         let side = watch.side.load(SeqCst).clamp(320, 2_400);
         let Some(mut link) = door(serial).and_then(|d| Link::open(&d).ok()) else { return };
@@ -498,20 +662,6 @@ fn live_pictures(serial: &str, watch: &Watch, round: u64) {
             }
         }
     }
-}
-
-fn pause_vm(serial: &str) -> bool {
-    let ok = door(serial).and_then(|d| Link::open(&d).ok()).is_some_and(|mut link| link.set_vm_state(VmState::Paused).is_ok());
-    if ok {
-        if let Some(pid) = emulator_link::pid(serial) {
-            emulator_link::trim_working_set(pid);
-        }
-    }
-    ok
-}
-
-fn resume_vm(serial: &str) -> bool {
-    door(serial).and_then(|d| Link::open(&d).ok()).is_some_and(|mut link| link.set_vm_state(VmState::Running).is_ok())
 }
 
 /// Asks for one picture after the other until another round begins.
@@ -533,7 +683,8 @@ fn pictures(adb: &Path, serial: &str, say: &Sender<Said>, watch: &Watch, round: 
             failed += 1;
             // Its screen is off for a moment, or the cable is out.
             if failed >= 5 {
-                if watch.round.load(SeqCst) == round {
+                // The thread that asks who uses it ends too.
+                if watch.round.compare_exchange(round, round + 1, SeqCst, SeqCst).is_ok() {
                     let _ = say.send(Said::Ended(Some("The phone is no longer connected.".into())));
                 }
                 return;
@@ -581,42 +732,6 @@ fn devices(listed: &str) -> Vec<Device> {
 fn typed(text: &str) -> Option<String> {
     let text: String = text.chars().filter(|c| (' '..='~').contains(c)).collect();
     (!text.is_empty()).then(|| format!("'{}'", text.replace('\'', "'\\''").replace(' ', "%s")))
-}
-
-fn adb(sdk: &Path) -> PathBuf {
-    sdk.join("platform-tools").join(if cfg!(windows) { "adb.exe" } else { "adb" })
-}
-
-/// The one the settings name, else where Android's own tools say it is, else where Android Studio puts it.
-fn find_sdk(set: &str) -> Option<PathBuf> {
-    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let set = Some(set.trim()).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let usual = env("LOCALAPPDATA").map(|d| d.join("Android").join("Sdk"));
-    [set, env("ANDROID_HOME"), env("ANDROID_SDK_ROOT"), usual].into_iter().flatten().find(|d| adb(d).is_file())
-}
-
-/// The person's own folder for the SDK, as it is used. An error says why it cannot be one.
-pub fn sdk_folder(said: &str) -> Result<String, String> {
-    let folder = said.trim().trim_matches('"').trim();
-    if folder.is_empty() || adb(Path::new(folder)).is_file() {
-        return Ok(folder.to_string());
-    }
-    Err("Android's tools are not there: the folder has one named platform-tools in it".into())
-}
-
-pub fn emulators_folder(said: &str) -> Result<String, String> {
-    let folder = said.trim().trim_matches('"').trim();
-    if folder.is_empty() || Path::new(folder).is_dir() {
-        return Ok(folder.to_string());
-    }
-    Err("that folder is not there".into())
-}
-
-fn tool(program: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(program);
-    c.args(args);
-    hide_console_window(&mut c);
-    c
 }
 
 fn run(c: &mut Command, secs: u64) -> Result<String, String> {
@@ -700,11 +815,206 @@ mod tests {
         assert!(args.contains(&"-no-window") && args.contains(&"-no-audio") && args.contains(&"-no-boot-anim") && args.contains(&"-no-metrics"));
         assert!(args.windows(2).any(|w| w == ["-gpu", "host"]));
     }
+
+    /// A phone and what serve says of it: each of `uses` once, the last one for ever.
+    struct Fake {
+        uses: VecDeque<Use>,
+        runs: bool,
+        did: Vec<&'static str>,
+    }
+
+    impl Fake {
+        fn new(uses: impl IntoIterator<Item = Use>) -> Fake {
+            Fake { uses: uses.into_iter().collect(), runs: true, did: Vec::new() }
+        }
+    }
+
+    impl Pausable for Fake {
+        fn who(&mut self) -> Use {
+            if self.uses.len() > 1 { self.uses.pop_front().unwrap() } else { self.uses[0].clone() }
+        }
+        fn pause(&mut self) -> bool {
+            self.did.push("pause");
+            self.runs = false;
+            true
+        }
+        fn wake(&mut self) -> bool {
+            self.did.push("wake");
+            self.runs = true;
+            true
+        }
+        fn runs(&mut self) -> bool {
+            self.runs
+        }
+    }
+
+    fn agent() -> Use {
+        Use::By("Fix the list".into())
+    }
+
+    /// Hearth's own emulator is shown, in this round.
+    fn own_emulator() -> (Watch, u64) {
+        let watch = Watch::default();
+        let round = watch.next_round(true);
+        (watch, round)
+    }
+
+    /// The tab stays hidden from `from` on, for `secs` seconds.
+    fn hide(watch: &Watch, round: u64, from: Instant, secs: u64, phone: &mut Fake) {
+        let mut since = None;
+        for s in 0..=secs {
+            rest_while_hidden(watch, round, &mut since, from + Duration::from_secs(s), phone);
+        }
+    }
+
+    #[test]
+    fn a_hidden_phone_is_paused_only_when_nobody_uses_it() {
+        let now = Instant::now();
+        let (watch, round) = own_emulator();
+        let mut phone = Fake::new([Use::Free]);
+        hide(&watch, round, now, 4, &mut phone);
+        assert!(phone.did.is_empty(), "not at once");
+        hide(&watch, round, now, 20, &mut phone);
+        assert_eq!((phone.did, watch.auto_paused.load(SeqCst)), (vec!["pause"], true));
+        // Used, or serve does not say.
+        for who in [agent(), Use::Unclear] {
+            let (watch, round) = own_emulator();
+            let mut phone = Fake::new([who]);
+            hide(&watch, round, now, 20, &mut phone);
+            assert!(phone.did.is_empty() && !watch.auto_paused.load(SeqCst));
+        }
+        // Another phone is shown by now.
+        let (watch, round) = own_emulator();
+        watch.next_round(true);
+        let mut phone = Fake::new([Use::Free]);
+        hide(&watch, round, now, 20, &mut phone);
+        assert!(phone.did.is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_comes_while_the_phone_is_being_paused_finds_it_awake() {
+        for who in [agent(), Use::Unclear] {
+            let (watch, round) = own_emulator();
+            let mut phone = Fake::new([Use::Free, who]);
+            hide(&watch, round, Instant::now(), 20, &mut phone);
+            assert_eq!(phone.did, ["pause", "wake"]);
+            assert!(phone.runs && !watch.auto_paused.load(SeqCst));
+        }
+    }
+
+    #[test]
+    fn a_hidden_phone_wakes_for_an_agent_and_rests_again_after_it() {
+        let now = Instant::now();
+        let (watch, round) = own_emulator();
+        let (say, said) = mpsc::channel();
+        let (mut known, mut phone) = (None, Fake::new([Use::Free]));
+        hide(&watch, round, now, 5, &mut phone);
+        assert!(!phone.runs);
+        phone.uses = [agent()].into();
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(phone.runs && !watch.auto_paused.load(SeqCst));
+        assert!(matches!(said.try_recv(), Ok(Said::Leased(Some(who))) if who == "Fix the list"));
+        phone.did.clear();
+        hide(&watch, round, now, 20, &mut phone);
+        // Serve does not answer once: what was known stays.
+        phone.uses = [Use::Unclear].into();
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(phone.did.is_empty() && watch.leased.load(SeqCst) && said.try_recv().is_err());
+        phone.uses = [Use::Free].into();
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(matches!(said.try_recv(), Ok(Said::Leased(None))));
+        hide(&watch, round, now, 4, &mut phone);
+        assert!(phone.runs, "the time begins anew");
+        hide(&watch, round, now, 5, &mut phone);
+        assert_eq!((phone.did, watch.auto_paused.load(SeqCst)), (vec!["pause"], true));
+    }
+
+    #[test]
+    fn a_phone_the_person_paused_is_paused_again_after_the_agent() {
+        for is_used_by_person in [false, true] {
+            let (watch, round) = own_emulator();
+            let (say, said) = mpsc::channel();
+            let (mut known, mut phone) = (None, Fake::new([agent()]));
+            phone.runs = false;
+            watch.paused.store(true, SeqCst);
+            follow_lease(&watch, &say, round, &mut known, &mut phone);
+            assert!(phone.runs && !watch.paused.load(SeqCst));
+            assert!(matches!([said.try_recv(), said.try_recv()], [Ok(Said::Leased(Some(_))), Ok(Said::Paused(false))]));
+            if is_used_by_person {
+                watch.pause_after_lease.store(false, SeqCst);
+            }
+            phone.uses = [Use::Free].into();
+            follow_lease(&watch, &say, round, &mut known, &mut phone);
+            assert!(matches!(said.try_recv(), Ok(Said::Leased(None))));
+            assert_eq!((phone.runs, watch.paused.load(SeqCst)), (is_used_by_person, !is_used_by_person));
+            assert_eq!(matches!(said.try_recv(), Ok(Said::Paused(true))), !is_used_by_person);
+        }
+    }
+
+    #[test]
+    fn a_pause_while_an_agent_works_holds_until_the_agent_goes_on() {
+        let (watch, round) = own_emulator();
+        let (say, said) = mpsc::channel();
+        let (mut known, mut phone) = (None, Fake::new([agent()]));
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        phone.runs = false;
+        watch.paused.store(true, SeqCst);
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(!phone.runs && watch.paused.load(SeqCst));
+        // Its next command wakes the phone: the tab must not say "Resume" beside one that runs.
+        phone.runs = true;
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(!watch.paused.load(SeqCst) && watch.pause_after_lease.load(SeqCst));
+        assert!(matches!(said.try_iter().last(), Some(Said::Paused(false))));
+        // A phone that is no longer shown says nothing more.
+        watch.next_round(false);
+        phone.uses = [Use::Free].into();
+        follow_lease(&watch, &say, round, &mut known, &mut phone);
+        assert!(said.try_recv().is_err() && phone.did.is_empty());
+    }
+
+    #[test]
+    fn who_uses_a_phone_is_read_from_serves_answer() {
+        let of = |json: &str| use_in(serde_json::from_str(json).unwrap(), "emulator-5554");
+        let lease = |device: &str, holder: &str| {
+            format!(r#"{{"kind":"phone_leases","leases":[{{"device":"{device}","holder":{holder},"id":1,"since":"2026-12-30T09:00:00Z","until":"2026-12-30T09:02:00Z"}}]}}"#)
+        };
+        assert_eq!(of(&lease("emulator-5554", r#"{"session":"0123456789","seat":"tester","name":"Fix the list"}"#)), agent());
+        assert_eq!(of(&lease("emulator-5554", r#"{"session":"0123456789","seat":"tester"}"#)), Use::By("tester".into()));
+        assert_eq!(of(&lease("emulator-5554", r#"{"session":"0123456789"}"#)), Use::By("01234567".into()));
+        assert_eq!(of(&lease("emulator-5556", r#"{"session":"0123456789"}"#)), Use::Free);
+        assert_eq!(use_in(Response::error("bad request: unknown variant `phone_leases`"), "emulator-5554"), Use::Free);
+        assert_eq!(use_in(Response::error("serve is in a bad state; restart it"), "emulator-5554"), Use::Unclear);
+    }
+
+    #[test]
+    fn without_serve_nobody_uses_a_phone_but_a_silent_serve_is_no_answer() {
+        let (tmp, paths) = temp_paths("who");
+        let mut phone = ShownPhone { serial: "emulator-5554".into(), paths: paths.clone(), serve: None };
+        assert_eq!(phone.who(), Use::Free);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // This test's own process runs, and nothing listens there.
+        Endpoint { port, token: "word".into(), pid: std::process::id() }.write(&paths).unwrap();
+        assert_eq!(phone.who(), Use::Unclear);
+        Endpoint { port, token: "word".into(), pid: 0 }.write(&paths).unwrap();
+        assert_eq!(phone.who(), Use::Free, "it was ended by force");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    fn temp_paths(name: &str) -> (PathBuf, HearthPaths) {
+        let tmp = std::env::temp_dir().join(format!("hearth-phone-screen-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let paths = HearthPaths { agy_brain_dir: tmp.join("agy"), claude_projects_dir: tmp.join("claude"), hearth_state_dir: tmp.clone(), code_roots: Vec::new() };
+        (tmp, paths)
+    }
+
     /// With the phone app open on a running emulator: `HEARTH_LIVE_SDK` is its SDK, `HEARTH_JOB_PICTURES` gets what it showed.
     #[test]
     #[ignore = "needs a running emulator with Hearth's phone app open"]
     fn a_running_emulator_is_seen_and_used() {
-        let screen = PhoneScreen::new(Places { sdk: std::env::var("HEARTH_LIVE_SDK").unwrap(), ..Places::default() });
+        let (_, paths) = temp_paths("live");
+        let screen = PhoneScreen::new(Places { sdk: std::env::var("HEARTH_LIVE_SDK").unwrap(), ..Places::default() }, paths);
         let save = |p: &Picture, name: &str| {
             if let Some(dir) = std::env::var_os("HEARTH_JOB_PICTURES") {
                 crate::platform_os::write_png(&Path::new(&dir).join(format!("live-{name}.png")), p.w, p.h, &p.rgba).unwrap();

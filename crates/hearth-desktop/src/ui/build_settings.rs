@@ -532,6 +532,7 @@ pub(super) fn build_settings_view(ui: &mut Ui, main_stage: Id, p: Palette, f: cr
     b.group(Some("Android Phones, for the Phone Tab"));
     b.opt(Key::AndroidSdk, "Android's Tools", "The Android SDK's folder", Kind::Text("Where Android Studio puts it".into()));
     b.opt(Key::AndroidEmulators, "Emulators", "The folder with the phones you made", Kind::Text("Where Android Studio puts them".into()));
+    b.opt(Key::PhoneUsbAgents, "Agents may use a phone on the cable", "Let hearth phone drive a USB phone when named with --device", Kind::Switch);
 
     b.nav_heading("Connected");
     b.page(Page::Phones, "Phones", "Follow your sessions from your phone, and other PCs from here.");

@@ -205,6 +205,8 @@ pub(crate) struct HearthApp {
     pub(crate) web: crate::web_preview::WebPreview,
     /// The website in the Pages tab.
     pub(crate) site: crate::site_view::SiteView,
+    /// Local dev-server pages in the Pages tab (`hearth page`).
+    pub(crate) dev_pages: crate::dev_pages::DevPages,
     /// The phone in the Phone tab.
     pub(crate) phone_view: crate::phone_view::PhoneView,
 }
@@ -357,6 +359,7 @@ impl HearthApp {
             marked_runs: None,
             web: Default::default(),
             site: Default::default(),
+            dev_pages: Default::default(),
             phone_view: Default::default(),
         }
     }

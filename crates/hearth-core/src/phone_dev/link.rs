@@ -1,11 +1,11 @@
 //! The Android emulator's own channel for programs on this PC: its screen as it changes, and fingers and keys as they
 //! happen. It is gRPC over HTTP/2 without encryption, on this PC only, and asks for the word the running emulator left in
-//! its file for them. Only the four calls Hearth needs, so no library: the emulator's `emulator_controller.proto` is the
+//! its file for them. Only the calls Hearth needs, so no library: the emulator's `emulator_controller.proto` is the
 //! reference.
 
+use super::running::note_value;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
 use std::time::Duration;
 
 const DATA: u8 = 0;
@@ -21,21 +21,24 @@ const ACK: u8 = 1;
 /// A picture of the largest size asked for, with room to spare.
 const MOST: usize = 40_000_000;
 
-/// A running emulator's port and word.
+/// A running emulator's port and word. The word opens the emulator to whoever has it, so this has no `Debug`, and nothing
+/// outside this file reads it.
 pub struct Door {
     port: u16,
     word: String,
 }
 
-/// Execution states accepted by `EmulatorController/setVmState` (`VmRunState.RunState`).
+/// How the emulator's machine runs (`VmRunState.RunState`), as far as Hearth asks for it or tells it apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VmState {
+    /// Not told, or one of those between the others.
+    Unknown = 0,
     Running = 1,
     Paused = 3,
     Shutdown = 5,
 }
 
-/// One connection: a stream of pictures, or calls one after the other.
+/// One connection: a stream of pictures, or calls one after the other. No `Debug`: it holds the door's word.
 pub struct Link {
     out: TcpStream,
     read: BufReader<TcpStream>,
@@ -52,85 +55,12 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-/// The door of the emulator that adb names `serial`; `None` when it keeps none.
-pub fn door(serial: &str) -> Option<Door> {
-    find_note(serial, read_door)
-}
-
-/// What the person called that emulator, where adb knows only the kind of phone it plays.
-pub fn name(serial: &str) -> Option<String> {
-    find_note(serial, read_name)
-}
-
-/// The host PID of the running emulator process (`pid_<N>.ini`) for `serial`.
-pub fn pid(serial: &str) -> Option<u32> {
-    let console = serial.strip_prefix("emulator-")?;
-    let notes = std::fs::read_dir(running_folder()?).ok()?.flatten().map(|e| e.path());
-    notes.filter(|p| p.extension().is_some_and(|e| e == "ini")).find_map(|p| {
-        let note = std::fs::read_to_string(&p).ok()?;
-        let pid = pid_from_filename(p.file_name()?.to_str()?)?;
-        (of(&note, "port.serial")? == console).then_some(pid)
-    })
-}
-
-fn pid_from_filename(name: &str) -> Option<u32> {
-    name.strip_prefix("pid_")?.strip_suffix(".ini")?.parse().ok()
-}
-
-/// Asks Windows to trim the working set of a paused emulator process so idle RAM returns to the PC and Anvil.
-#[cfg(windows)]
-pub fn trim_working_set(pid: u32) -> bool {
-    use std::ffi::c_void;
-    const PROCESS_SET_QUOTA: u32 = 0x0100;
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn SetProcessWorkingSetSize(process: *mut c_void, min: usize, max: usize) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
+impl Door {
+    /// The door that the note of a running emulator tells of; `None` when it keeps none.
+    pub(super) fn of_note(note: &str) -> Option<Door> {
+        let of = |key: &str| note_value(note, key);
+        Some(Door { port: of("grpc.port")?.parse().ok()?, word: of("grpc.token").unwrap_or_default().to_string() })
     }
-    // SAFETY: valid Win32 handle opened for `pid` and closed once before returning.
-    unsafe {
-        let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return false;
-        }
-        let ok = SetProcessWorkingSetSize(handle, usize::MAX, usize::MAX) != 0;
-        CloseHandle(handle);
-        ok
-    }
-}
-
-#[cfg(not(windows))]
-pub fn trim_working_set(_pid: u32) -> bool {
-    false
-}
-
-fn find_note<T>(serial: &str, read: fn(&str, &str) -> Option<T>) -> Option<T> {
-    let console = serial.strip_prefix("emulator-")?;
-    let notes = std::fs::read_dir(running_folder()?).ok()?.flatten().map(|e| e.path());
-    notes.filter(|p| p.extension().is_some_and(|e| e == "ini")).find_map(|p| read(&std::fs::read_to_string(p).ok()?, console))
-}
-
-fn running_folder() -> Option<PathBuf> {
-    let env = |name: &str| std::env::var_os(name).map(PathBuf::from);
-    let own = if cfg!(windows) { env("LOCALAPPDATA").map(|d| d.join("Temp")) } else { env("XDG_RUNTIME_DIR") };
-    own.map(|d| d.join("avd").join("running")).filter(|d| d.is_dir())
-}
-
-fn of<'a>(note: &'a str, key: &str) -> Option<&'a str> {
-    note.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim)
-}
-
-fn read_name(note: &str, console: &str) -> Option<String> {
-    let name = of(note, "avd.name").filter(|n| !n.is_empty())?;
-    (of(note, "port.serial")? == console).then(|| name.replace('_', " "))
-}
-
-fn read_door(note: &str, console: &str) -> Option<Door> {
-    let of = |key: &str| of(note, key);
-    (of("port.serial")? == console).then_some(())?;
-    Some(Door { port: of("grpc.port")?.parse().ok()?, word: of("grpc.token").unwrap_or_default().to_string() })
 }
 
 impl Link {
@@ -290,6 +220,9 @@ impl Link {
 
     /// Pauses, resumes or cleanly shuts down the emulator's VM (`VmRunState`).
     pub fn set_vm_state(&mut self, state: VmState) -> io::Result<()> {
+        if state == VmState::Unknown {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "that is no state to ask for"));
+        }
         let mut event = Vec::new();
         number(&mut event, 1, state as u32);
         if state == VmState::Shutdown {
@@ -297,6 +230,15 @@ impl Link {
             return self.ask("setVmState", &event);
         }
         self.done("setVmState", &event)
+    }
+
+    /// How the emulator's machine runs now.
+    pub fn get_vm_state(&mut self) -> io::Result<VmState> {
+        self.out.set_read_timeout(Some(Duration::from_secs(5)))?;
+        self.ask("getVmState", &[])?;
+        let said = self.next()?.ok_or_else(|| bad("the emulator did not say how it runs"))?;
+        while self.next()?.is_some() {}
+        read_vm_state(&said).ok_or_else(|| bad("the emulator did not say how it runs"))
     }
 }
 
@@ -400,22 +342,92 @@ fn read_picture(mut m: Vec<u8>) -> Option<Picture> {
     Some(Picture { w, h, rgba: m })
 }
 
+/// A number that is not sent is 0. `None`: this is no such message.
+fn read_vm_state(m: &[u8]) -> Option<VmState> {
+    let (mut at, mut state) = (0, 0);
+    while at < m.len() {
+        if let (1, n, _) = field(m, &mut at)? {
+            state = n;
+        }
+    }
+    Some(match state {
+        1 => VmState::Running,
+        3 => VmState::Paused,
+        5 => VmState::Shutdown,
+        _ => VmState::Unknown,
+    })
+}
+
+/// A stand-in for an emulator's door.
+#[cfg(test)]
+pub(super) mod fake {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread::JoinHandle;
+
+    /// It gives one of `answers` to each call. Once the caller is gone it tells what was asked: each method and its message.
+    pub fn emulator(answers: Vec<Vec<u8>>) -> (Door, JoinHandle<Vec<(String, Vec<u8>)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let door = Door { port: listener.local_addr().unwrap().port(), word: "tok".into() };
+        let phone = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut preface = [0; 24];
+            s.read_exact(&mut preface).unwrap();
+            let (mut answers, mut asked, mut method) = (answers.into_iter(), Vec::new(), String::new());
+            let mut head = [0u8; 9];
+            while s.read_exact(&mut head).is_ok() {
+                let mut body = vec![0; u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize];
+                s.read_exact(&mut body).unwrap();
+                if head[3] == HEADERS {
+                    let said = String::from_utf8_lossy(&body).into_owned();
+                    let from = said.split("EmulatorController/").nth(1).unwrap();
+                    method = from.chars().take_while(char::is_ascii_alphanumeric).collect();
+                }
+                if head[3] != DATA {
+                    continue;
+                }
+                asked.push((method.clone(), body.split_off(5)));
+                let Some(answer) = answers.next() else { break };
+                let mut message = vec![0];
+                message.extend((answer.len() as u32).to_be_bytes());
+                message.extend(answer);
+                let mut all = Vec::new();
+                frame(&mut all, HEADERS, HEADERS_END, u32::from(head[8]), &[0x88]);
+                frame(&mut all, DATA, 0, u32::from(head[8]), &message);
+                frame(&mut all, HEADERS, HEADERS_END | LAST, u32::from(head[8]), &[]);
+                s.write_all(&all).unwrap();
+            }
+            asked
+        });
+        (door, phone)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::TcpListener;
 
     #[test]
-    fn only_the_emulator_asked_for_opens_its_door() {
-        let note = "port.serial=5554\ngrpc.token=abc=\ngrpc.port=8554\n";
-        let door = read_door(note, "5554").unwrap();
+    fn a_door_is_read_from_the_emulators_note() {
+        let door = Door::of_note("port.serial=5554\ngrpc.token=abc=\ngrpc.port=8554\n").unwrap();
         assert_eq!((door.port, door.word.as_str()), (8554, "abc="));
-        assert_eq!(read_name("avd.name=Pixel_9\nport.serial=5554", "5554").as_deref(), Some("Pixel 9"));
-        assert!(read_name(note, "5554").is_none());
-        assert!(read_door(note, "5556").is_none() && read_door("port.serial=5554", "5554").is_none());
-        assert_eq!(pid_from_filename("pid_47184.ini"), Some(47184));
-        assert_eq!(pid_from_filename("other.ini"), None);
-        assert!(super::door("ZY22").is_none(), "a real phone has none");
+        assert!(Door::of_note("port.serial=5554").is_none());
+    }
+
+    #[test]
+    fn the_emulator_tells_how_its_machine_runs() {
+        // The last: a later emulator says more than this one knows.
+        let answers = vec![vec![0x08, 1], vec![0x08, 3], vec![0x08, 5], vec![], vec![0x08, 2], vec![0x12, 1, 7, 0x08, 3], vec![0x08]];
+        let (door, phone) = fake::emulator(answers);
+        let mut link = Link::open(&door).unwrap();
+        for state in [VmState::Running, VmState::Paused, VmState::Shutdown, VmState::Unknown, VmState::Unknown, VmState::Paused] {
+            assert_eq!(link.get_vm_state().unwrap(), state);
+        }
+        assert!(link.get_vm_state().is_err(), "half a message says nothing");
+        assert!(link.set_vm_state(VmState::Unknown).is_err());
+        drop(link);
+        assert_eq!(phone.join().unwrap(), vec![("getVmState".to_string(), vec![]); 7]);
     }
 
     #[test]
