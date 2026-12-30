@@ -7,7 +7,7 @@
 use crate::theme::{leading, para_height, unzoom, LINE_PROSE, LINE_UI, TEXT_DISPLAY, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER};
 use crate::format::is_safe_local_path;
 use super::set_list_scroll;
-use crate::theme::{btn, ghost_btn, Fonts, Palette, RADII};
+use crate::theme::{btn, code_font, ghost_btn, Fonts, Palette, RADII};
 use hearth_core::{bundle_html_str, fmt_bytes, is_excluded_artifact_path, ArtifactKind};
 use hyperpane::canvas::Color;
 use hyperpane::widgets::{Align, Ellipsis, Id, Kind, Label, Len, Paragraph, Style, Ui};
@@ -978,7 +978,7 @@ fn flush_code_batch(
         block.mount(ui, card);
         return None;
     }
-    let para = Paragraph::new(&joined, f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+    let para = Paragraph::new(&joined, code_font(), TEXT_SECONDARY, p.ink).leading(leading(code_font(), LINE_PROSE));
     let ph = (para_height(&para, text_w).ceil() + 4.0).max(18.0);
     let card = ui.column(
         parent,
@@ -1075,7 +1075,7 @@ fn code_card_at(
     let heights: Vec<f32> = segs
         .iter()
         .map(|s| {
-            let para = Paragraph::new(&s.join("\n"), f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+            let para = Paragraph::new(&s.join("\n"), code_font(), TEXT_SECONDARY, p.ink).leading(leading(code_font(), LINE_PROSE));
             if s.is_empty() { 0.0 } else { para_height(&para, text_w).ceil().max(18.0) }
         })
         .collect();
@@ -1099,7 +1099,7 @@ fn code_card_at(
             style = style.fill(p.surface_alt);
         }
         let band = ui.column(card, style);
-        let para = Paragraph::new(&seg.join("\n"), f.tab, TEXT_SECONDARY, p.ink).leading(leading(f.tab, LINE_PROSE));
+        let para = Paragraph::new(&seg.join("\n"), code_font(), TEXT_SECONDARY, p.ink).leading(leading(code_font(), LINE_PROSE));
         ui.paragraph(band, para, Style::new().w(Len::Fill(1.0)).h(Len::Px(*h)));
     }
     (BORDER + PAD_Y + heights[0], total + PAD_Y * 2.0 + BORDER * 2.0 + 4.0)

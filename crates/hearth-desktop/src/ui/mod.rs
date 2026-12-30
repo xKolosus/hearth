@@ -169,6 +169,7 @@ use crate::logos::{
 };
 use crate::pickers::{PickItem, Pickers};
 use crate::theme::{
+    code_font,
     btn, caption_btn, fonts, ghost_btn, pill, provider_colors, set_pill, theme_for, Palette, Tone, DARK, RADII, TEXT_PROSE, TEXT_TITLE, TEXT_UI, TEXT_SECONDARY, TEXT_HEADER, CONTROL_H, CONTROL_H_SM, LINE_PROSE, LINE_UI, leading, para_height, unzoom,
 };
 use chrono::{DateTime, Utc};

@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::markdown::{inline, is_plain, plain, ColumnAlign, Inline, Link, ListItem, Marker, Marks, Span};
-use crate::theme::{prose, zoom, Fonts, TEXT_DISPLAY};
+use crate::theme::{code_font, prose, zoom, Fonts, TEXT_DISPLAY};
 use hyperpane::select::SelectText;
 use hyperpane::text::{shape, Font, TextRun};
 
@@ -40,7 +40,7 @@ impl Look {
         Look {
             font: f.sans,
             bold: f.sans_semi,
-            code: f.tab,
+            code: code_font(),
             size,
             code_size,
             line: if size > TEXT_UI { LINE_PROSE } else { LINE_UI },
@@ -570,7 +570,7 @@ impl HighlightedCode {
             .iter()
             .map(|s| Span { text: s.text.clone(), marks: Marks { token: Some(s.kind), ..Marks::default() } })
             .collect();
-        let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, size, p.ink) };
+        let look = Look { font: code_font(), bold: code_font(), line: LINE_PROSE, ..Look::new(f, p, size, p.ink) };
         let rich = RichText::kept(&spans, look, width * zoom());
         let height = ((rich.height() / zoom()).ceil() + below).max(at_least);
         let text = plain(&spans);
@@ -600,7 +600,7 @@ impl HighlightedCode {
 pub(super) fn code(ui: &mut Ui, parent: Id, lang: &str, code: &str, p: &Palette, f: &Fonts, width: f32) -> Option<f32> {
     let spans = crate::syntax::highlight_block(lang, code)?;
     let spans: Vec<Span> = spans.into_iter().map(|s| Span { text: s.text, marks: Marks { token: Some(s.kind), ..Marks::default() } }).collect();
-    let look = Look { font: f.tab, bold: f.tab, line: LINE_PROSE, ..Look::new(f, p, code_block_size(), p.ink) };
+    let look = Look { font: code_font(), bold: code_font(), line: LINE_PROSE, ..Look::new(f, p, code_block_size(), p.ink) };
     Some(rich_node(ui, parent, &spans, Vec::new(), look, width, 4.0, 18.0).1)
 }
 
@@ -903,6 +903,16 @@ mod tests {
                     assert!(said.is_char_boundary(s.byte_at(r, w as f32 * 0.6, y as f32 * 8.0)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn code_lines_up_in_columns() {
+        let look = Look::new(&fonts(), &crate::theme::DARK, 13.0, crate::theme::DARK.ink);
+        let code = Marks { code: true, ..Marks::default() };
+        let wide = look.shape(code, "mmmm").width;
+        for text in ["iiii", "    ", "0.0,", "\u{2502}\u{2500}\u{2514}\u{2518}"] {
+            assert!((look.shape(code, text).width - wide).abs() < 0.01, "{text}");
         }
     }
 

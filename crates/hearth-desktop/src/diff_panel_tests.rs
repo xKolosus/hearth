@@ -1,7 +1,7 @@
 use super::*;
 use crate::diff_jobs::{Loaded, Problem};
 use crate::patch_lines::WrappedCodeLine;
-use crate::theme::{theme_for, DARK};
+use crate::theme::{code_font, theme_for, DARK};
 use hearth_core::git::{Commit, SessionChanges};
 use std::time::{Duration, Instant};
 
@@ -541,7 +541,7 @@ fn frame(ui: &mut Ui, panel: &mut DiffPanel) {
 fn fitting_rows(ui: &Ui, panel: &DiffPanel) -> Vec<WrappedCodeLine> {
     let list = &ui.nodes[widgets(panel).patch_list];
     let rows = panel.rows.borrow();
-    let face = CodeFace { font: patch_font(), size: PATCH_SIZE, left: LINE_LEFT };
+    let face = CodeFace { font: code_font(), size: PATCH_SIZE, left: LINE_LEFT };
     assert!(rows.reach(face, true) <= list.rect.w, "{} in {:?}", rows.reach(face, true), list.rect);
     let Kind::List { virt: Some(v), .. } = &list.kind else { panic!("a virtual list") };
     assert_eq!(v.count, rows.rows().len());

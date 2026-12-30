@@ -4,7 +4,7 @@
 
 use super::follow::{follow, LogReader};
 use super::launch::new_held_dir;
-use super::warm::{builds_go_on, hand_to, warm_dir, World, SEAT};
+use super::warm::{builds_need_mb, hand_to, need_of, warm_dir, World, SEAT};
 use super::*;
 use crate::config::HearthConfig;
 use crate::mailbox::{RunningProcess, SessionProbe};
@@ -15,7 +15,7 @@ use crate::runner::shown_in::NOTE;
 use crate::runner::{HAND_OVER_TAG, PHONE_TAG};
 use serde_json::{json, Value};
 use std::io::BufRead;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::channel;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -161,7 +161,7 @@ fn write_down(home: &Path, session: &str, line: &Value) {
 /// What the PC says when a holder asks; a test changes it on the way.
 struct Pc {
     free_ram_mb: AtomicU32,
-    builds: AtomicBool,
+    builds_need_mb: AtomicU32,
 }
 
 /// A PC on which nobody else has a conversation open. The real one takes seconds to list its processes, and another agent
@@ -236,7 +236,7 @@ impl Home {
             _tmp: tmp,
             root,
             paths,
-            pc: Arc::new(Pc { free_ram_mb: AtomicU32::new(64_000), builds: AtomicBool::new(false) }),
+            pc: Arc::new(Pc { free_ram_mb: AtomicU32::new(64_000), builds_need_mb: AtomicU32::new(0) }),
             stays: Duration::from_secs(120),
             look_every: Duration::from_secs(30),
             settles_within: Duration::from_secs(2),
@@ -258,7 +258,7 @@ impl Home {
                 program.to_string_lossy().into_owned()
             }),
             free_ram_mb: Box::new(move || Some(ram.free_ram_mb.load(Ordering::SeqCst))),
-            builds: Box::new(move || builds.builds.load(Ordering::SeqCst)),
+            builds_need_mb: Box::new(move || Some(builds.builds_need_mb.load(Ordering::SeqCst))),
             probe: Box::new(NobodyElse),
             stays: self.stays,
             look_every: self.look_every,
@@ -632,8 +632,13 @@ fn a_program_leaves_when_nobody_writes_and_when_the_pc_needs_the_room() {
     home.pc.free_ram_mb.store(64_000, Ordering::SeqCst);
     home.say(SESSION, "And the rest");
     assert!(home.waits(SESSION));
-    home.pc.builds.store(true, Ordering::SeqCst);
-    wait_for("a build came", || !home.waits(SESSION));
+    // A build that leaves enough for both changes nothing; one that needs the room gets it.
+    let spare = 64_000 - HearthConfig::default().anvil_keep_ram_mb - 512;
+    home.pc.builds_need_mb.store(spare, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(home.waits(SESSION));
+    home.pc.builds_need_mb.store(spare + 1, Ordering::SeqCst);
+    wait_for("a large build came", || !home.waits(SESSION));
     home.say(SESSION, "Once more");
     assert!(!home.waits(SESSION));
 }
@@ -718,10 +723,12 @@ fn a_folder_that_is_to_go_is_left_with_all_below_it() {
 #[test]
 fn a_queue_that_does_not_answer_counts_as_full_and_none_at_all_as_empty() {
     let home = Home::new();
-    assert!(!builds_go_on(&home.paths));
+    assert_eq!(builds_need_mb(&home.paths), Some(0));
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     crate::serve::Endpoint { port, token: "t".into(), pid: std::process::id() }.write(&home.paths).unwrap();
-    assert!(builds_go_on(&home.paths));
+    assert_eq!(builds_need_mb(&home.paths), None);
+    // Those that run need all of theirs; of those that wait, one starts at a time.
+    assert_eq!(need_of([(true, 3000), (false, 500), (true, 1000), (false, 2000)].into_iter()), 6000);
 }
 
 #[test]

@@ -3,10 +3,11 @@
 //! which conversation it has. The note is a hint only: the lock, the door's secret and what the holder itself knows decide.
 //!
 //! A seat costs memory and holds the conversation's lock, so it leaves on any sign that it is in the way: somebody else wants
-//! the conversation or its folder, a build runs or waits, memory gets short, another conversation needs the place, or nobody
+//! the conversation or its folder, memory gets too short for it and the builds, another conversation needs the place, or nobody
 //! wrote for a few minutes. Leaving costs nothing but the half second that the next answer then takes to begin.
 
 use super::{claim_alive, claim_task, door, is_alive, take, HeldTask, Order, Taken, OFFERED, TAKEN_BACK};
+use crate::anvil::SlotState;
 use crate::claude::live::{live_pids_of, process_state, same_session};
 use crate::config::HearthConfig;
 use crate::ledger::Ledger;
@@ -52,8 +53,8 @@ pub(super) struct World {
     /// The program of an assistant.
     pub(super) bin: Box<dyn Fn(Provider) -> String + Send + Sync>,
     pub(super) free_ram_mb: Box<dyn Fn() -> Option<u32> + Send + Sync>,
-    /// Whether a build runs or waits in the queue.
-    pub(super) builds: Box<dyn Fn() -> bool + Send + Sync>,
+    /// The memory to keep for the builds in the queue; `None` when it does not say.
+    pub(super) builds_need_mb: Box<dyn Fn() -> Option<u32> + Send + Sync>,
     /// What says whether another program has a conversation open, before a new one is started for it.
     pub(super) probe: Box<dyn SessionProbe>,
     pub(super) stays: Duration,
@@ -67,7 +68,7 @@ impl World {
         World {
             bin: Box::new(crate::config::assistant_binary),
             free_ram_mb: Box::new(crate::os::free_ram_mb),
-            builds: Box::new(move || builds_go_on(&paths)),
+            builds_need_mb: Box::new(move || builds_need_mb(&paths)),
             probe: Box::new(SystemSessionProbe),
             stays: STAYS,
             look_every: LOOK_EVERY,
@@ -79,18 +80,28 @@ impl World {
     fn has_room(&self, paths: &HearthPaths) -> bool {
         let config = HearthConfig::load(paths);
         let needs = config.anvil_keep_ram_mb.saturating_add(SPARE_RAM_MB);
-        config.warm_sessions_cap() > 0 && (self.free_ram_mb)().is_some_and(|free| free >= needs) && !(self.builds)()
+        let Some(free) = (self.free_ram_mb)().filter(|&free| config.warm_sessions_cap() > 0 && free >= needs) else { return false };
+        (self.builds_need_mb)().is_some_and(|builds| free >= needs.saturating_add(builds))
     }
 }
 
-/// With no queue there are no builds in it; one that does not answer may be full.
-pub(super) fn builds_go_on(paths: &HearthPaths) -> bool {
-    let Some(queue) = Endpoint::read(paths) else { return false };
+/// What the builds in the queue may still take: all that those which run need, as a build may take most of it only when it
+/// links, and as much as the largest one that waits. With no queue there are none; one that does not answer may be full.
+pub(super) fn builds_need_mb(paths: &HearthPaths) -> Option<u32> {
+    let Some(queue) = Endpoint::read(paths) else { return Some(0) };
     if crate::os::pid_state(queue.pid) == Some(false) {
-        return false;
+        return Some(0);
     }
-    let answer = Client::at(&queue, QUEUE_ANSWERS_WITHIN).and_then(|mut c| c.call(Request::ReadQueue { all: false }));
-    !matches!(answer, Ok(Response::Queue { queue }) if queue.live.is_empty())
+    match Client::at(&queue, QUEUE_ANSWERS_WITHIN).and_then(|mut c| c.call(Request::ReadQueue { all: false })) {
+        Ok(Response::Queue { queue }) => Some(need_of(queue.live.iter().map(|(slot, _)| (slot.state == SlotState::Running, slot.weight.ram_mb)))),
+        _ => None,
+    }
+}
+
+/// [`builds_need_mb`] of jobs, each as whether it runs and what it needs.
+pub(super) fn need_of(jobs: impl Iterator<Item = (bool, u32)>) -> u32 {
+    let (running, largest) = jobs.fold((0u32, 0), |(sum, most), (runs, mb)| if runs { (sum.saturating_add(mb), most) } else { (sum, most.max(mb)) });
+    running.saturating_add(largest)
 }
 
 /// Runs the task `id`, and then every one that comes for its program while that waits.

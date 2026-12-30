@@ -283,6 +283,18 @@ pub fn fonts() -> Fonts {
     })
 }
 
+/// For code, everywhere: Consolas when Windows has it, so columns and drawn boxes line up; else the app's tabular font.
+/// Read when code first shows.
+pub fn code_font() -> Font {
+    static FONT: OnceLock<Font> = OnceLock::new();
+    *FONT.get_or_init(|| {
+        std::fs::read(r"C:\Windows\Fonts\consola.ttf")
+            .ok()
+            .and_then(|bytes| register_font(Vec::leak(bytes)))
+            .unwrap_or_else(|| fonts().tab)
+    })
+}
+
 /// Hearth Calm Charcoal palette: low-glare warm dark surfaces, subtle alpha hairlines,
 /// muted ember accent reserved for identity + primary actions, softened Antigravity blue,
 /// and warm Claude terracotta.

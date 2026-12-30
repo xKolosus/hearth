@@ -102,7 +102,7 @@ see what came meanwhile. A question waits for you for up to 12 hours. Closing th
 agent answers. This part is new and has mostly been tried in tests.
 
 After an answer, Claude Code stays ready for up to four minutes, so that your next message begins at once. This *warm seat*
-takes a few hundred MB. It is given up as soon as a build runs or waits, memory gets short, or another program wants the
+takes a few hundred MB. It is given up as soon as memory gets too short for it and the builds that run or wait, or another program wants the
 conversation. One session is kept so; `warm_sessions` in `~/.hearth/config.json` takes 0 to 2.
 
 ![An answer goes on without the window](docs/images/held.png)

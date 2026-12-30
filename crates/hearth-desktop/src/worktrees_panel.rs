@@ -10,7 +10,7 @@ use crate::patch_lines::{
 use crate::project_picker::plural;
 use crate::syntax::{detect_language, token_color, SyntaxLang};
 use crate::theme::{
-    btn, fonts, ghost_btn, leading, modal_overlay, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII,
+    btn, code_font, fonts, ghost_btn, leading, modal_overlay, pill, Palette, Tone, CONTROL_H_SM, LINE_UI, RADII,
     SCROLL_CLEARANCE, TEXT_SECONDARY, TEXT_TITLE, TEXT_UI,
 };
 use crate::worktree_jobs::{
@@ -23,7 +23,7 @@ use hearth_core::git::{
 };
 use hearth_core::{HearthPaths, TrackedWorktree};
 use hyperpane::canvas::{Canvas, Color, Rect};
-use hyperpane::text::{register_font, shape, Font, TextRun};
+use hyperpane::text::{shape, TextRun};
 use hyperpane::widgets::{
     Align, Ellipsis, Field, Id, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
@@ -31,7 +31,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 const STILL_CHECKING: &str = "Hearth still looks for uncommitted files here.";
 const MARGIN: f32 = 44.0;
@@ -2994,11 +2993,11 @@ fn divider(ui: &mut Ui, parent: Id, p: &Palette) {
 
 /// How the lines of a file of `total` lines are drawn: beside their numbers.
 pub(crate) fn code_face(total: usize) -> CodeFace {
-    CodeFace { font: mono_font(), size: CODE_SIZE, left: gutter_w(total) + CODE_LEFT }
+    CodeFace { font: code_font(), size: CODE_SIZE, left: gutter_w(total) + CODE_LEFT }
 }
 
 fn diff_face() -> CodeFace {
-    CodeFace { font: mono_font(), size: CODE_SIZE, left: CODE_LEFT }
+    CodeFace { font: code_font(), size: CODE_SIZE, left: CODE_LEFT }
 }
 
 /// The column of the line numbers, as wide as the last one needs.
@@ -3010,16 +3009,6 @@ fn gutter_w(total: usize) -> f32 {
     } else {
         44.0
     }
-}
-
-fn mono_font() -> Font {
-    static FONT: OnceLock<Font> = OnceLock::new();
-    *FONT.get_or_init(|| {
-        std::fs::read(r"C:\Windows\Fonts\consola.ttf")
-            .ok()
-            .and_then(|bytes| register_font(Vec::leak(bytes)))
-            .unwrap_or_else(|| fonts().tab)
-    })
 }
 
 pub(crate) fn make_tree_row(p: Palette) -> RowMake {
@@ -3087,7 +3076,7 @@ pub(crate) fn make_code_row(p: Palette, store: CodeRowStore) -> RowMake {
         store.borrow_mut().insert(row, data.clone());
         let paint = Rc::new(move |c: &mut dyn Canvas, r: Rect| {
             let state = data.borrow();
-            let font = mono_font();
+            let font = code_font();
             let z = crate::theme::zoom();
             let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
             let gw = state.gutter_w * z;
@@ -3118,7 +3107,7 @@ pub(crate) fn bind_code_row(
         let lines = lines.borrow();
         let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
-        let font = mono_font();
+        let font = code_font();
         let lang = *active_lang.borrow();
         let tokens = wrapped.tokens(piece.source_index, lang, || line.clone());
         let rest = if lang.is_some() { p.muted } else { p.body };
@@ -3198,7 +3187,7 @@ fn make_diff_row(p: Palette, store: DiffRowStore) -> RowMake {
             if let Some(bg) = fill {
                 c.fill_rect(r, bg);
             }
-            let font = mono_font();
+            let font = code_font();
             let baseline = r.y + (r.h - font.line_height(CODE_SIZE)) * 0.5 + font.ascent(CODE_SIZE);
             let mut x = r.x + CODE_LEFT * crate::theme::zoom();
             if let Some((ref run, color)) = state.prefix {
@@ -3227,7 +3216,7 @@ fn bind_diff_row(
         let lines = lines.borrow();
         let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
-        let font = mono_font();
+        let font = code_font();
         let sign = line.prefix();
         let lang = active_lang.borrow().filter(|_| line.is_code());
         let tokens = wrapped.tokens(piece.source_index, lang, || line.code());

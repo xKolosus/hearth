@@ -23,8 +23,8 @@ clap = { version = "4", features = ["derive"] }
 ratatui = "0.29"
 crossterm = "0.28"
 # The commit is also in hyperpane.rev and phone/Cargo.toml: change all three together (a test of hearth-setup compares them).
-hyperpane = { git = "https://github.com/xKolosus/hyperpane.git", rev = "39b9b09e2aaa77072254a8e8bca3bfcbad5fafef" }
-hyperpane-web = { git = "https://github.com/xKolosus/hyperpane.git", rev = "39b9b09e2aaa77072254a8e8bca3bfcbad5fafef" }
+hyperpane = { git = "https://github.com/xKolosus/hyperpane.git", rev = "d8857714c440b7c499ab21cf87559fc9d74e7c25" }
+hyperpane-web = { git = "https://github.com/xKolosus/hyperpane.git", rev = "d8857714c440b7c499ab21cf87559fc9d74e7c25" }
 
 [profile.release]
 opt-level = 3

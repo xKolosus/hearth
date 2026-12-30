@@ -12,10 +12,10 @@ use crate::pickers::{PickItem, PickerOutcome, Pickers};
 use crate::diff_view::{CommitFilter, Counts, DiffTarget, DiffView, Files, Patch};
 use crate::patch_lines::{fit_list, show_wrap, wrap_button, wrap_patch_lines, CodeFace, LineKind, PatchLine, WrappedRows};
 use crate::syntax::{detect_language, token_color, SyntaxLang};
-use crate::theme::{btn, fonts, ghost_btn, Palette, RADII};
+use crate::theme::{btn, code_font, fonts, ghost_btn, Palette, RADII};
 use hearth_core::git::{FileChange, Reverted, Unsaved};
 use hyperpane::canvas::{Canvas, Color, Rect};
-use hyperpane::text::{register_font, shape, Font, TextRun};
+use hyperpane::text::{shape, TextRun};
 use hyperpane::widgets::{
     Align, Ellipsis, Field, Id, Kind, Label, Len, Paragraph, RowBind, RowMake, Split, Style, Ui, UiEvent,
 };
@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// Room left around the dialog, so it reads as over the window and not as a new view.
@@ -353,7 +352,7 @@ impl DiffPanel {
     /// Wraps the patch to its pane again when its lines `changed`, or the pane, the zoom or the Wrap button did.
     fn fit_patch(&self, ui: &mut Ui, changed: bool) {
         let Some(w) = &self.widgets else { return };
-        let face = CodeFace { font: patch_font(), size: PATCH_SIZE, left: LINE_LEFT };
+        let face = CodeFace { font: code_font(), size: PATCH_SIZE, left: LINE_LEFT };
         fit_list(ui, w.patch_list, &self.rows, self.wrap, face, changed, |fit| wrap_patch_lines(&self.lines.borrow(), fit));
     }
 
@@ -1113,7 +1112,7 @@ fn make_line_row(p: Palette, store: RowStore) -> RowMake {
                 c.fill_rect(r, p.selection.alpha(150));
                 c.fill_rect(Rect::new(r.x, r.y, 3.0 * crate::theme::zoom(), r.h), p.accent);
             }
-            let font = patch_font();
+            let font = code_font();
             let baseline = r.y + (r.h - font.line_height(PATCH_SIZE)) * 0.5 + font.ascent(PATCH_SIZE);
             let mut x = r.x + LINE_LEFT * crate::theme::zoom();
             if let Some((ref run, color)) = state.prefix {
@@ -1143,7 +1142,7 @@ fn bind_line_row(
         let lines = lines.borrow();
         let Some(line) = lines.get(piece.source_index) else { return };
         let Some(data) = store.borrow().get(&row).cloned() else { return };
-        let font = patch_font();
+        let font = code_font();
         let sign = line.prefix();
         // What git says is not highlighted: it has one ink. In code only the mark of a line cut short has no colour.
         let lang = line.is_code().then(|| *active_lang.borrow());
@@ -1176,17 +1175,6 @@ fn line_colors(kind: LineKind, p: &Palette) -> (Color, Option<Color>) {
         LineKind::Context => (p.body, None),
         LineKind::Note => (p.muted, None),
     }
-}
-
-/// Consolas when Windows has it, so a patch's columns line up; else the app's tabular font.
-fn patch_font() -> Font {
-    static FONT: OnceLock<Font> = OnceLock::new();
-    *FONT.get_or_init(|| {
-        std::fs::read(r"C:\Windows\Fonts\consola.ttf")
-            .ok()
-            .and_then(|bytes| register_font(Vec::leak(bytes)))
-            .unwrap_or_else(|| fonts().tab)
-    })
 }
 
 #[cfg(test)]

@@ -884,7 +884,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 [[package]]
 name = "hyperpane"
 version = "0.1.0"
-source = "git+https://github.com/xKolosus/hyperpane.git?rev=39b9b09e2aaa77072254a8e8bca3bfcbad5fafef#39b9b09e2aaa77072254a8e8bca3bfcbad5fafef"
+source = "git+https://github.com/xKolosus/hyperpane.git?rev=d8857714c440b7c499ab21cf87559fc9d74e7c25#d8857714c440b7c499ab21cf87559fc9d74e7c25"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -900,7 +900,7 @@ dependencies = [
 [[package]]
 name = "hyperpane-web"
 version = "0.1.0"
-source = "git+https://github.com/xKolosus/hyperpane.git?rev=39b9b09e2aaa77072254a8e8bca3bfcbad5fafef#39b9b09e2aaa77072254a8e8bca3bfcbad5fafef"
+source = "git+https://github.com/xKolosus/hyperpane.git?rev=d8857714c440b7c499ab21cf87559fc9d74e7c25#d8857714c440b7c499ab21cf87559fc9d74e7c25"
 dependencies = [
  "hyperpane",
  "webview2-com",
